@@ -1,0 +1,24 @@
+# Build outputs & MSVC artifacts
+build/
+out/
+.vs/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+*.ilk
+*.idb
+*.tlog
+
+# PE dumps & runtime state
+*.bin
+*.dmp
+config.json
+imgui.ini
+dumped_offsets.hpp
+studio_bones.json
