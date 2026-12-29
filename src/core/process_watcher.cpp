@@ -9,36 +9,55 @@ ProcessWatcher::ProcessWatcher(std::string targetProcessName)
 
 bool ProcessWatcher::attach(Cr3Resolver& resolver, MemoryAccessor& mem) {
     if (!resolver.resolveByName(processName_, true)) {
+        std::lock_guard<std::mutex> lk(mutex_);
         attached_ = false;
         return false;
     }
     auto info = resolver.info();
     if (!parseRemotePe(mem, info.baseAddress)) {
+        std::lock_guard<std::mutex> lk(mutex_);
         attached_ = false;
         return false;
     }
+    std::lock_guard<std::mutex> lk(mutex_);
     attached_ = true;
+    lastTrackRefresh_ = std::chrono::steady_clock::now();
     return true;
 }
 
 bool ProcessWatcher::verifyAlive(Cr3Resolver& resolver) {
-    if (!attached_) return false;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!attached_) return false;
+    }
     auto info = resolver.info();
     if (info.pid == 0 || info.baseAddress == 0) {
-        attached_ = false;
+        reset();
         return false;
     }
 
     // 通过 NTOS 查找验证 PID 仍存在
     StarNtosFoundProcess probe{};
     if (star_ntos_find_by_pid(info.pid, 0, &probe) != STAR_STATUS_OK || !probe.found) {
-        attached_ = false;
+        reset();
         return false;
     }
 
-    // 进一步验证目标进程可读取（同时自动应对轮换根）
-    if (!resolver.revalidateOrRotate()) {
-        attached_ = false;
+    // 每 2 秒触发一次轻量硬件 CR3 捕获（35ms 窗口），防止 EA Javelin 静默轮换根后读到旧页表冻结坐标
+    bool forceRefresh = false;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (lastTrackRefresh_.time_since_epoch().count() == 0 ||
+            (now - lastTrackRefresh_) >= std::chrono::seconds(2)) {
+            forceRefresh = true;
+            lastTrackRefresh_ = now;
+        }
+    }
+
+    // 进一步验证目标进程可读取（同时自动应对静默轮换根）
+    if (!resolver.revalidateOrRotate(forceRefresh, false, 35)) {
+        reset();
         return false;
     }
     return true;
@@ -82,6 +101,7 @@ bool ProcessWatcher::parseRemotePe(MemoryAccessor& mem, uint64_t baseAddress) {
     }
 
     info.valid = true;
+    std::lock_guard<std::mutex> lk(mutex_);
     peInfo_ = std::move(info);
     return true;
 }

@@ -38,6 +38,12 @@ void keySelectorCombo(const char* label, int& vk) {
 }
 } // namespace
 
+MenuUI::~MenuUI() {
+    if (dumpWorker_.joinable()) {
+        dumpWorker_.join();
+    }
+}
+
 void MenuUI::render(bool menuOpen, Context& ctx) {
     if (!menuOpen) return;
 
@@ -123,11 +129,12 @@ void MenuUI::drawEspPage(config::AppConfig& cfg) {
     ImGui::Checkbox("启用 ESP 总开关", &cfg.esp.enabled);
     ImGui::SliderFloat("最大显示距离 (m)", &cfg.esp.maxDistance, 30.0f, 600.0f, "%.0f m");
 
+    ImGui::TextDisabled("提示：默认绘制 17 段核心骨骼，避免假人/远距 LOD 停更的脚趾骨拉伸");
     ImGui::Columns(2, nullptr, false);
     ImGui::Checkbox("显示方框 (Box)", &cfg.esp.showBoxes);
     ImGui::Checkbox("使用四角框 (Corner)", &cfg.esp.cornerBox);
     ImGui::Checkbox("显示骨骼 (Skeleton)", &cfg.esp.showSkeleton);
-    ImGui::Checkbox("补全脚部连线 (19段)", &cfg.esp.includeFootLinks);
+    ImGui::Checkbox("尝试绘制脚趾连线 (19段)", &cfg.esp.includeFootLinks);
     ImGui::Checkbox("显示头部圆圈", &cfg.esp.showHeadCircle);
     ImGui::Checkbox("显示血量条", &cfg.esp.showHealthBar);
     ImGui::NextColumn();
@@ -220,7 +227,7 @@ void MenuUI::drawCr3Page(Context& ctx) {
 
     auto info = ctx.cr3->info();
     auto diag = ctx.cr3->diagnostics();
-    const auto& pe = ctx.watcher->peInfo();
+    auto pe = ctx.watcher->peInfo();
 
     ImGui::Text("目标进程: %s (PID=%llu)", info.imageName.c_str(), static_cast<unsigned long long>(info.pid));
     ImGui::Text("模块基址: 0x%llX  镜像大小: 0x%X  PE时间戳: 0x%08X",
@@ -269,45 +276,111 @@ void MenuUI::drawDumperPage(Context& ctx) {
         return;
     }
 
+    const bool busy = dumpBusy_.load();
+    if (busy) ImGui::BeginDisabled();
+
     if (ImGui::Button("运行自动特征码 + NetVar + 模型骨骼 Dump")) {
-        lastDump_ = dumper::OffsetDumper::run(*ctx.mem, ctx.watcher->peInfo(), true);
-        hasDumpReport_ = true;
-        dumpActionMsg_ = lastDump_.summaryMessage;
+        if (dumpWorker_.joinable()) dumpWorker_.join();
+        dumpBusy_.store(true);
+        {
+            std::lock_guard<std::mutex> lk(dumpMutex_);
+            dumpActionMsg_ = "正在后台读取远程节区与骨骼，请稍候...";
+        }
+        auto peCopy = ctx.watcher->peInfo();
+        auto* memPtr = ctx.mem;
+        dumpWorker_ = std::thread([this, memPtr, peCopy]() {
+            auto rep = dumper::OffsetDumper::run(*memPtr, peCopy, true);
+            {
+                std::lock_guard<std::mutex> lk(dumpMutex_);
+                lastDump_ = std::move(rep);
+                hasDumpReport_ = true;
+                dumpActionMsg_ = lastDump_.summaryMessage;
+            }
+            dumpBusy_.store(false);
+        });
     }
     ImGui::SameLine();
     if (ImGui::Button("导出当前偏移 -> offsets.json & dumped_offsets.hpp")) {
-        if (!hasDumpReport_) {
-            lastDump_ = dumper::OffsetDumper::run(*ctx.mem, ctx.watcher->peInfo(), true);
-            hasDumpReport_ = true;
+        dumper::OffsetDumpReport repCopy;
+        bool needScan = false;
+        {
+            std::lock_guard<std::mutex> lk(dumpMutex_);
+            needScan = !hasDumpReport_;
+            if (!needScan) repCopy = lastDump_;
         }
-        game::OffsetStore::instance().set(lastDump_.table);
-        bool ok1 = game::OffsetStore::instance().saveToJson("offsets.json");
-        bool ok2 = dumper::OffsetDumper::exportCppHeader(lastDump_, "dumped_offsets.hpp");
-        bool ok3 = dumper::OffsetDumper::exportModelsJson(lastDump_, "studio_bones.json");
-        dumpActionMsg_ = (ok1 && ok2 && ok3)
-                             ? "已热应用偏移并导出 offsets.json / dumped_offsets.hpp / studio_bones.json"
-                             : "部分导出文件写入失败";
+        if (needScan) {
+            if (dumpWorker_.joinable()) dumpWorker_.join();
+            dumpBusy_.store(true);
+            auto peCopy = ctx.watcher->peInfo();
+            auto* memPtr = ctx.mem;
+            dumpWorker_ = std::thread([this, memPtr, peCopy]() {
+                auto rep = dumper::OffsetDumper::run(*memPtr, peCopy, true);
+                game::OffsetStore::instance().set(rep.table);
+                bool ok1 = game::OffsetStore::instance().saveToJson("offsets.json");
+                bool ok2 = dumper::OffsetDumper::exportCppHeader(rep, "dumped_offsets.hpp");
+                bool ok3 = dumper::OffsetDumper::exportModelsJson(rep, "studio_bones.json");
+                std::lock_guard<std::mutex> lk(dumpMutex_);
+                lastDump_ = std::move(rep);
+                hasDumpReport_ = true;
+                dumpActionMsg_ = (ok1 && ok2 && ok3)
+                                     ? "已热应用偏移并导出 offsets.json / dumped_offsets.hpp / studio_bones.json"
+                                     : "部分导出文件写入失败";
+                dumpBusy_.store(false);
+            });
+        } else {
+            game::OffsetStore::instance().set(repCopy.table);
+            bool ok1 = game::OffsetStore::instance().saveToJson("offsets.json");
+            bool ok2 = dumper::OffsetDumper::exportCppHeader(repCopy, "dumped_offsets.hpp");
+            bool ok3 = dumper::OffsetDumper::exportModelsJson(repCopy, "studio_bones.json");
+            std::lock_guard<std::mutex> lk(dumpMutex_);
+            dumpActionMsg_ = (ok1 && ok2 && ok3)
+                                 ? "已热应用偏移并导出 offsets.json / dumped_offsets.hpp / studio_bones.json"
+                                 : "部分导出文件写入失败";
+        }
     }
 
     if (ImGui::Button("平铺转储完整 PE 镜像 -> r5apex_dx12_dump.bin")) {
-        auto res = dumper::PeDumper::dumpModuleToDisk(
-            *ctx.mem, ctx.watcher->peInfo(), "r5apex_dx12_dump.bin");
-        dumpActionMsg_ = res.message;
+        if (dumpWorker_.joinable()) dumpWorker_.join();
+        dumpBusy_.store(true);
+        {
+            std::lock_guard<std::mutex> lk(dumpMutex_);
+            dumpActionMsg_ = "正在后台导出 234MB 平铺 PE 镜像，请稍候...";
+        }
+        auto peCopy = ctx.watcher->peInfo();
+        auto* memPtr = ctx.mem;
+        dumpWorker_ = std::thread([this, memPtr, peCopy]() {
+            auto res = dumper::PeDumper::dumpModuleToDisk(*memPtr, peCopy, "r5apex_dx12_dump.bin");
+            std::lock_guard<std::mutex> lk(dumpMutex_);
+            dumpActionMsg_ = res.message;
+            dumpBusy_.store(false);
+        });
     }
 
-    if (!dumpActionMsg_.empty()) {
-        ImGui::TextWrapped("%s", dumpActionMsg_.c_str());
+    if (busy) ImGui::EndDisabled();
+
+    std::string msgCopy;
+    bool hasRep = false;
+    dumper::OffsetDumpReport repView;
+    {
+        std::lock_guard<std::mutex> lk(dumpMutex_);
+        msgCopy = dumpActionMsg_;
+        hasRep = hasDumpReport_;
+        if (hasRep) repView = lastDump_;
+    }
+
+    if (!msgCopy.empty()) {
+        ImGui::TextWrapped("%s", msgCopy.c_str());
     }
 
     ImGui::Separator();
-    if (hasDumpReport_) {
+    if (hasRep) {
         if (ImGui::BeginTable("##DumpEntries", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 220))) {
             ImGui::TableSetupColumn("名称");
             ImGui::TableSetupColumn("值");
             ImGui::TableSetupColumn("状态");
             ImGui::TableSetupColumn("来源");
             ImGui::TableHeadersRow();
-            for (const auto& e : lastDump_.entries) {
+            for (const auto& e : repView.entries) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(e.name.c_str());
                 ImGui::TableSetColumnIndex(1); ImGui::Text("0x%llX", static_cast<unsigned long long>(e.value));

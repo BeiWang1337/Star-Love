@@ -79,6 +79,8 @@ int main() {
     // 6. 后台采集线程：进程监控 + 轮换根自愈 + 批量实体与骨骼扫描
     std::thread scanThread([&]() {
         auto lastAliveCheck = std::chrono::steady_clock::now();
+        auto lastEmergencyRotate = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+        int consecutiveBadLocal = 0;
         while (running.load(std::memory_order_relaxed)) {
             auto cfg = cfgMgr.snapshot();
             auto now = std::chrono::steady_clock::now();
@@ -91,6 +93,7 @@ int main() {
                                 static_cast<unsigned long long>(info.activeCr3),
                                 static_cast<unsigned long long>(info.baseAddress));
                     scanner.reset();
+                    consecutiveBadLocal = 0;
                 } else {
                     snapStore.publish(std::make_shared<star::game::WorldSnapshot>());
                     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -104,19 +107,37 @@ int main() {
                     std::printf("[!] 目标进程已退出或不可达，等待重新启动...\n");
                     watcher.reset();
                     scanner.reset();
+                    consecutiveBadLocal = 0;
                     snapStore.publish(std::make_shared<star::game::WorldSnapshot>());
                     continue;
                 }
             }
 
             auto snap = scanner.scanTick(
-                watcher.peInfo().baseAddress,
+                watcher.baseAddress(),
                 cfg.system.includeDummies,
                 cfg.system.includeTeammates,
                 cfg.system.useDynamicStudioBones);
+
+            // 若已在局内且存在 LocalPlayer 指针但 Origin 连续不可达/为零，说明命中诱饵静态表或静默轮换旧根，立即强制触发追踪换根
+            if (snap->inGame && snap->local.ptr != 0 && !snap->local.valid) {
+                ++consecutiveBadLocal;
+                if (consecutiveBadLocal >= 4 &&
+                    (now - lastEmergencyRotate) >= std::chrono::milliseconds(1500)) {
+                    lastEmergencyRotate = now;
+                    consecutiveBadLocal = 0;
+                    if (cr3Resolver.revalidateOrRotate(true, true, 80)) {
+                        scanner.reset();
+                        continue;
+                    }
+                }
+            } else {
+                consecutiveBadLocal = 0;
+            }
+
             snapStore.publish(std::move(snap));
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
     });
 
@@ -127,7 +148,7 @@ int main() {
         while (running.load(std::memory_order_relaxed)) {
             auto cfg = cfgMgr.snapshot();
             if (watcher.isAttached() && (cfg.aimbot.enabled || cfg.trigger.enabled)) {
-                scanner.refreshViewMatrixFast(watcher.peInfo().baseAddress);
+                scanner.refreshViewMatrixFast(watcher.baseAddress());
                 auto snap = snapStore.latest();
                 auto predMat = matrixEst.predictedMatrix();
                 star::game::Matrix4x4 mat = predMat.value_or(
@@ -174,8 +195,14 @@ int main() {
             renderMat = matrixEst.smoothedMatrix(tEval).value_or(
                 snap ? snap->viewMatrix : star::game::Matrix4x4{});
         } else {
-            renderMat = matrixEst.predictedMatrix().value_or(
-                snap ? snap->viewMatrix : star::game::Matrix4x4{});
+            star::game::Matrix4x4 liveMat{};
+            if (watcher.isAttached() &&
+                scanner.fetchLatestViewMatrix(watcher.baseAddress(), liveMat)) {
+                renderMat = liveMat;
+            } else {
+                renderMat = matrixEst.predictedMatrix().value_or(
+                    snap ? snap->viewMatrix : star::game::Matrix4x4{});
+            }
         }
 
         overlay.beginFrame(menuOpen);

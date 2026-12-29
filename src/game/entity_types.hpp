@@ -105,6 +105,7 @@ struct EntityState {
     bool     hasSkeleton = false;
     ResolvedBoneMap boneMap{};
     std::array<Vec3, kJointCount> joints{};
+    std::array<uint8_t, kJointCount> jointValid{}; ///< 每关节有效性掩码（过滤 LOD 截断/零值/错位骨骼）
 
     bool isAlive() const { return valid && lifeState == 0 && health > 0; }
 };

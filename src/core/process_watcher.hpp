@@ -2,7 +2,9 @@
 
 #include "core/cr3_resolver.hpp"
 #include "core/memory.hpp"
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -29,7 +31,7 @@ struct ModulePeInfo {
 };
 
 /**
- * @brief 游戏进程附着与 PE 节区解析器
+ * @brief 游戏进程附着与 PE 节区解析器（线程安全）
  *
  * 负责监控目标进程（默认 r5apex_dx12.exe）是否存活；
  * 当游戏重启或重新进入桌面时，自动刷新 PID / Base / CR3 与 PE 节表。
@@ -44,18 +46,35 @@ public:
     /// 检查当前附着进程是否依然有效（通过读 PE 头验证）
     bool verifyAlive(Cr3Resolver& resolver);
 
-    /// 返回当前解析出的 PE 指纹与节区列表
-    const ModulePeInfo& peInfo() const { return peInfo_; }
+    /// 按值返回当前解析出的 PE 指纹与节区列表（避免多线程下 vector 悬空竞争）
+    ModulePeInfo peInfo() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return peInfo_;
+    }
+    uint64_t baseAddress() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return peInfo_.baseAddress;
+    }
     const std::string& processName() const { return processName_; }
-    bool isAttached() const { return attached_; }
-    void reset() { attached_ = false; peInfo_ = {}; }
+    bool isAttached() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return attached_;
+    }
+    void reset() {
+        std::lock_guard<std::mutex> lk(mutex_);
+        attached_ = false;
+        peInfo_ = {};
+        lastTrackRefresh_ = {};
+    }
 
 private:
     bool parseRemotePe(MemoryAccessor& mem, uint64_t baseAddress);
 
     std::string processName_;
+    mutable std::mutex mutex_;
     bool attached_ = false;
     ModulePeInfo peInfo_{};
+    std::chrono::steady_clock::time_point lastTrackRefresh_{};
 };
 
 } // namespace star::core

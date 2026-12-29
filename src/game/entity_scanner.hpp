@@ -6,6 +6,7 @@
 #include "game/offsets.hpp"
 #include "game/studio_hdr.hpp"
 #include "game/world_snapshot.hpp"
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -35,8 +36,11 @@ public:
                                                   bool includeTeammates,
                                                   bool useDynamicBones);
 
-    /// 高频轻量刷新：仅单次读 ViewMatrix 并喂入估计器（供渲染线程补帧）
+    /// 高频轻量刷新：仅单次读 ViewMatrix 并喂入估计器（供渲染线程/自瞄线程补帧）
     void refreshViewMatrixFast(uint64_t gameBase);
+
+    /// 无估计延迟直读当前最新 ViewMatrix（不扰动速度估计器，供 UI 零延迟投影）
+    bool fetchLatestViewMatrix(uint64_t gameBase, Matrix4x4& outMat);
 
     /// 重置内部缓存（切换游戏进程或换图时调用）
     void reset();
@@ -69,7 +73,7 @@ private:
     MatrixEstimator& matrixEst_;
 
     uint64_t sequence_ = 0;
-    uint64_t cachedMatrixPtr_ = 0;
+    std::atomic<uint64_t> cachedMatrixPtr_{0};
     size_t lastNonNullSlots_ = 0;
     std::string lastLevelName_;
     std::chrono::steady_clock::time_point lastRosterRebuild_{};

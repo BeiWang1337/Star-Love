@@ -34,26 +34,31 @@ Star-HV ABI v19 针对这一场景原生提供了静态与动态双通道数据�
 3. 读取 `baseAddress + e_lfanew`：必须满足 NT 签名 `"PE\0\0"`；
 4. 读取 `OptionalHeader.SizeOfImage` (`+80`)：必须落入合理区间 `[0x1000, 0x80000000]`。
 
-### 阶段二：候选顺序策略 (`selectBestFromProc`)
-当目标同时存在静态 `cr3` 与硬件观察根 `observed_cr3[0..3]` 时，按去重优先级排序验证：
-1. 先逐个测试 `observed_cr3[1..3]`（多根并发 / Shadow 根通常落在后槽位）；
-2. 再测试 `observed_cr3[0]`；
-3. 最后回退测试静态 `proc.cr3`。
+### 阶段二：多维评分选优 (`scoreCandidateCr3` / `selectBestFromCandidates`)
+实机排查发现 EA Javelin 存在两类高度隐蔽的诱饵与轮换现象：
+1. `observed_cr3[0]` 与 `[1]` 在多核调度下会随机互换（即 `staticCr3` 可能出现在 `obs[0]` 或 `obs[1]` 任意槽位），且 `staticCr3` 往往保留了 `"MZ"+"PE"`、甚至可读出 `LOCAL_PLAYER` 与 `ViewMatrix`，但 `*(lp + 0x170)` 不可达（返回全 0）且 `ENTITY_LIST` 全空；
+2. 即使此前捕获到的 Shadow CR3 在运行期发生**静默轮换**（如 `0x7FE9BD000 -> 0x7FE44F000`），旧 CR3 也常仍能解出 PE 头并短暂返回冻结的旧坐标页面。
 
-> 这样即便静态 `DTB` 表面保留了一部分 PE 头但后续加密，只要存在已捕获的更新硬件影子根，也会优先切换至最新硬件根。
+因此放弃“命中 PE 即停止”的线性顺序，改为对 `observed_cr3[0..3]`、`StarNtosDump::address_spaces[4]` 与 `proc.cr3` 全集去重并综合评分：
+1. **PE 门控**：未通过 `verifyCr3WithPe` 直接淘汰；
+2. **Shadow 加权 (+100)**：只要 `cr3 != staticCr3` 立即大幅领先，杜绝因 `obs[0]/obs[1]` 对调误选 `staticCr3`；
+3. **动态页验真 (+10/+10/+20/+40/+15)**：验证 `*(base + LOCAL_PLAYER) -> *(lp + 0x170) -> origin` 是否可读且为有限非零坐标，并抽检 `ENTITY_LIST` 前 64 槽是否存在有效指针；
+4. **追踪窗口新根优先 (+10)**：本轮 `captureShadowCr3` 刚捕获且此前未见过的新非静态根优先替换旧 Shadow 根。
 
 ### 阶段三：按需短时拦截窗口 (`captureShadowCr3`)
-当游戏刚启动或强加密状态下所有已知根均未通过 `verifyCr3WithPe` 时（`resolveByName(..., enableTrackFallback=true)`）：
-1. 调用 `star_ntos_initialize(&ntosLayout, &trk)` 初始化进程布局上下文；
-2. 调用 `star_ntos_track(16, &trk)` 开启短时拦截，等待 `waitMs`（默认 `250~300 ms`）让目标渲染/逻辑线程完成一次 CPU 调度；
-3. 调用 `star_ntos_untrack(&trk)` 立即关闭监控，保持外部零开销；
-4. 重新调用 `star_ntos_find_by_pid` + `selectBestFromProc`，若仍未命中则展开 `StarNtosDump::address_spaces[4]` 全槽扫描并更新 `diag_.rotationCount` 与 `diag_.usingShadowCr3`。
+附着时（`resolveByName(..., enableTrackFallback=true)`）无条件开启一次 `150 ms` 短时硬件追踪窗口，不盲信历史残留的 `observed_cr3`：
+1. 使用独立 `trackMutex_` 串行化 `star_ntos_initialize(&ntosLayout, &trk)` 与追踪生命周期；
+2. 调用 `star_ntos_track(16, &trk)` 开启短时拦截，等待 `waitMs` 后立即 `star_ntos_untrack(&trk)`；
+3. 汇集 `star_ntos_find_by_pid` 与 `StarNtosDump::address_spaces[4]` 全部候选进入 `selectBestFromCandidates` 评分选优。
 
-### 阶段四：运行期连续失败自愈 (`MemoryAccessor::onReadFailure` -> `revalidateOrRotate`)
-在游戏中若遇到反作弊**周期轮换根**：
-1. [MemoryAccessor](../src/core/memory.cpp) 统计连续失败计数器 `consecutiveFailures_`；
-2. 一旦连续读失败达到阈值 **32 次**，自动触发 `resolver_.revalidateOrRotate()`；
-3. 先校验当前 `activeCr3` 是否仍能解出 PE 头（过滤偶发单指针无效）；若确实失效，立即重查 PID 并切至新根或重启 200ms 硬件捕获窗口，实现无感热恢复，UI 的 `CR3 轮换根` 页签会实时显示 `rotationCount`、`trackWindows` 与所有候选根状态。
+> **为何避免物理页“暴力扫描” CR3 导致闪退？**  
+> 直接枚举物理 PFN（`pfn << 12`）反复调 `READ_GVA` 不仅会产生大量命中 MMIO/保留空洞的无意义 VM-Exit 风暴、拖慢目标调度并触发反作弊时序检测，若外部扫描器在栈上分配大结构（如 32KB `StarNtosDump` / 68KB `StarNtosProcessList`）、未提前 `star_touch_writable()` 预提交读缓冲，或在批读超过 `512 items / 4 MiB` 限制后发生页错（`STAR_STATUS_FAULTED`）与多线程竞态，都极易引发程序自身异常或目标环境不稳定。使用 `observed_cr3` + 短时硬件拦截窗口可零暴力探测拿到真实影子根。
+
+### 阶段四：三重运行期轮换自愈（周期巡检 + `LocalPlayer` 原点异常 + 连续失败计数）
+仅靠 `PE` 失败被动触发不足以应对“旧根仍可解出 PE 但坐标已冻结”的静默轮换，工程采用三路联动（`revalidateOrRotate`）：
+1. **每 2 秒轻量巡检**：[ProcessWatcher::verifyAlive](../src/core/process_watcher.cpp) 每 2 秒触发一次 `35 ms` 硬件追踪窗口排查静默新根；
+2. **局内原点自检**：[main.cpp](../src/main.cpp) 的 `scanThread` 若发现 `inGame && local.ptr != 0 && !local.valid`（即 `*(lp + 0x170)` 不可达或读成全零）连续 4 tick，立即强制追踪切根；
+3. **32 次失败兜底**：[MemoryAccessor](../src/core/memory.cpp) 连续读失败达 32 次时同样触发热恢复，并在 UI 的 `CR3 轮换根` 页签实时更新 `rotationCount` 与候选列表。
 
 ---
 

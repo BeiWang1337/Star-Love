@@ -32,6 +32,7 @@ void Triggerbot::tick(const game::WorldSnapshot* snap,
 
         std::array<game::Vec2, game::kJointCount> pts{};
         for (int j = 0; j < game::kJointCount; ++j) {
+            if (!ent.jointValid[j]) continue;
             pts[j] = game::worldToScreen(ent.joints[j], viewMatrix, screenW, screenH);
         }
 
@@ -39,7 +40,7 @@ void Triggerbot::tick(const game::WorldSnapshot* snap,
         for (int l = 0; l < game::kUcLinkCount; ++l) {
             int a = game::kSkeletonLinks[l][0];
             int b = game::kSkeletonLinks[l][1];
-            if (!pts[a].visible || !pts[b].visible) continue;
+            if (!ent.jointValid[a] || !ent.jointValid[b] || !pts[a].visible || !pts[b].visible) continue;
             float d = game::pointToSegmentDist2D(cx, cy, pts[a].x, pts[a].y, pts[b].x, pts[b].y);
             if (d <= cfg.trigger.hitRadiusPx) {
                 hit = true;

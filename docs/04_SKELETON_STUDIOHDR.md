@@ -48,8 +48,20 @@ bones[19] = {11, 9, 7, 6, 5, 4, 14, 16, 18, 21, 23, 25, 27, 28, 29, 45, 30, 31, 
 
 ---
 
-## 4. `StudioHdrCache` 按模型指针缓存与 20 关节统一映射
+## 4. `StudioHdrCache` 按模型指针缓存与 20 关节统一映射 + LOD 异常过滤
 
 [StudioHdrCache](../src/game/studio_hdr.cpp) 彻底消除跨传奇骨骼错位且几乎零性能开销：
 1. **统一 20 关节逻辑槽位**：在 [entity_types.hpp](../src/game/entity_types.hpp) 中定义 `kCanonicalBoneNames[20]`（含头部 `def_c_neckB`、颈部 `def_c_neckA`、上/中/下脊柱、骨盆及双臂/双腿/双脚前掌 `def_l_ball` / `def_r_ball`）和 19 段连线拓扑 `kSkeletonLinks[19]`；
 2. **首次遇模型仅读一次 12 KiB**：`StudioHdrCache::resolve(mem, shdrAddr)` 在本地按 `shdrAddr` 建立线程安全哈希缓存；首次遇到某个新 `shdr` 指针时，一次性拉取 `0x3000` 字节解析 12 B 骨表 + HitboxSet 兜底，随后整局对战命中相同模型均直接 $O(1)$ 查表返回。
+
+### 5. 实机逆向根因：`ent + 0xDE0` (`maxComputedBone`) 与 `jointValid[]` 防畸变过滤
+通过逆向 `r5apex_dx12.exe` 的 `GetBoneOrMatrix`（`.text+0x236E530`）确认：
+- `[ent + 0xDE0]`（`uint16_t maxComputedBone`，即 `*(uint16_t*)((ent + 0xDD0) + 0x10)`）保存了引擎该帧 `SetupBones` 实际参与更新的最高骨骼编号；
+- 靶场 `npc_dummie`（总 `69` 骨）实测 `[ent + 0xDE0] == 32`（`def_r_ankle = 32`），而 `Revenant`（`177` 骨）实测 `41`；
+- 高于 `[ent + 0xDE0]` 的尾部索引（如假人上的 **`def_l_ball = 45`**、**`def_r_ball = 46`** 与手指骨）不会随步态更新（帧间位移恒为 `d = 0.000`），长期停留在旧朝向或横向 `(+29.6, -3.0, +2.6)`（相对脚踝偏出 `42u`），从而在脚底拉出水平穿插三角形并撑大包围盒。
+
+工程上的四层精准防护（[offsets.hpp](../src/game/offsets.hpp)、[studio_hdr.cpp](../src/game/studio_hdr.cpp)、[entity_scanner.cpp](../src/game/entity_scanner.cpp)、[esp_renderer.cpp](../src/features/esp_renderer.cpp)）：
+1. **引擎上界硬拦截 (`ent + 0xDE0`)**：批读 `live[i].maxComputedBone`（`entBoneMaxComputed = 0xde0`），只要 `boneIdx > computedLimit` 立即标记 `jointValid[j] = 0`，即便开启 `includeFootLinks` 也不会把未计算的 `45/46` 脚掌骨画出来；
+2. **`studiohdr_t` 严格边界裁剪**：`StudioHdrCache` 解析 Hitbox 兜底与回退映射时剔除 `>= numBones` 的越界索引（标记为 `-1`）并限制 `maxBoneIndex < numBones`；
+3. **矩阵与解剖学二次校验**：对保留关节计算旋转基模长平方与非零平移校验，并以骨盆 `<= 95u`、`ball -> ankle <= 16u`（且 `dz <= 4u`）及核心骨架段长 `<= 42u` 过滤偶发脏写，写入 `EntityState::jointValid[]`；
+4. **`EspRenderer` 与默认配置联动**：`EspConfig::includeFootLinks` 默认关闭（绘制 17 段核心骨骼），计算 2D 包围盒、连线与 Aimbot/Trigger 选择时均严格校验 `jointValid[]`。

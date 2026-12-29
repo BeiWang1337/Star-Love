@@ -74,7 +74,8 @@ StudioModelSummary StudioHdrCache::parseBuffer(uint64_t shdrAddr,
                 std::memcpy(&hb.bbMax, buf.data() + ho + 16, 12);
                 summary.hitboxes.push_back(hb);
 
-                if (h < kJointCount && (mappedMask & (1u << h)) == 0 && hb.bone < 256) {
+                const uint16_t boneLimit = (numBones > 0 && numBones < 512) ? numBones : 256;
+                if (h < kJointCount && (mappedMask & (1u << h)) == 0 && hb.bone < boneLimit) {
                     summary.boneMap.bones[h] = static_cast<int>(hb.bone);
                     mappedMask |= (1u << h);
                     summary.boneMap.resolvedDynamically = true;
@@ -83,9 +84,14 @@ StudioModelSummary StudioHdrCache::parseBuffer(uint64_t shdrAddr,
         }
     }
 
+    const int validUpper = (numBones > 0 && numBones < 512) ? static_cast<int>(numBones) : 256;
     int maxB = 0;
     for (int j = 0; j < kJointCount; ++j) {
-        if (summary.boneMap.bones[j] > maxB) maxB = summary.boneMap.bones[j];
+        if (summary.boneMap.bones[j] >= validUpper || summary.boneMap.bones[j] < 0) {
+            summary.boneMap.bones[j] = -1;
+        } else if (summary.boneMap.bones[j] > maxB) {
+            maxB = summary.boneMap.bones[j];
+        }
     }
     summary.boneMap.maxBoneIndex = maxB;
     return summary;

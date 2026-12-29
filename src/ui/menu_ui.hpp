@@ -10,7 +10,9 @@
 #include "game/world_snapshot.hpp"
 #include "input/star_mouse.hpp"
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace star::ui {
 
@@ -27,6 +29,9 @@ namespace star::ui {
  */
 class MenuUI {
 public:
+    MenuUI() = default;
+    ~MenuUI();
+
     struct Context {
         core::HvSession* hv = nullptr;
         core::Cr3Resolver* cr3 = nullptr;
@@ -48,9 +53,12 @@ private:
     void drawSystemPage(config::AppConfig& cfg, Context& ctx);
 
     int activeTab_ = 0;
+    mutable std::mutex dumpMutex_;
     dumper::OffsetDumpReport lastDump_{};
     bool hasDumpReport_ = false;
     std::string dumpActionMsg_;
+    std::atomic<bool> dumpBusy_{false};
+    std::thread dumpWorker_;
 };
 
 } // namespace star::ui

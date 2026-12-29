@@ -14,7 +14,7 @@ struct EspConfig {
     bool  showBoxes = true;
     bool  cornerBox = true;        ///< true=四角框, false=完整矩形框
     bool  showSkeleton = true;
-    bool  includeFootLinks = true; ///< 是否绘制脚踝->前掌连线 (19段)
+    bool  includeFootLinks = false; ///< 是否绘制脚踝->前掌连线（注：Dummy 等中远 LOD 会停更脚趾骨）
     bool  showHeadCircle = true;
     bool  showHealthBar = true;
     bool  showShieldBar = true;
@@ -86,7 +86,7 @@ struct SystemConfig {
     bool  includeDummies = true;      ///< 离线靶场显示并锁定 npc_dummie
     bool  includeTeammates = false;
     bool  useDynamicStudioBones = true;
-    bool  useSmoothedMatrix = true;
+    bool  useSmoothedMatrix = false;
     int   overlayFpsLimit = 144;
     int   menuToggleKey = 0x2D;       ///< VK_INSERT
     int   espToggleKey = 0x70;        ///< VK_F1

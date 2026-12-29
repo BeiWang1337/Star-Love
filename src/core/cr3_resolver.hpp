@@ -55,21 +55,40 @@ public:
     /// 手动开启一次短时硬件 CR3 捕获窗口（捕获真实载入寄存器的影子根）
     bool captureShadowCr3(uint64_t maxTrackedProcesses = 16, uint32_t waitMs = 250);
 
-    /// 运行时重校验：当连续读取失败时调用，优先在已有候选中切换，必要时重新 track
-    bool revalidateOrRotate();
+    /// 运行时重校验：当连续读取失败或需定期排查影子根静默轮换时调用
+    bool revalidateOrRotate(bool forceTrackRefresh = false,
+                            bool requireDynamicOrigin = false,
+                            uint32_t trackWaitMs = 60);
 
     uint64_t activeCr3() const;
     TargetProcessInfo info() const;
     Cr3Diagnostics diagnostics() const;
 
 private:
+    struct CandidateScore {
+        bool peOk = false;
+        bool dynamicOk = false;
+        int score = 0;
+        uint32_t imageSize = 0;
+    };
+
     /// 对给定 CR3 执行 PE 签名（MZ + PE\0\0）与 SizeOfImage 验真
     bool verifyCr3WithPe(uint64_t cr3, uint64_t baseAddress, uint32_t& outImageSize) const;
 
-    /// 从 proc 的静态 cr3 + observed_cr3 中挑选有效根
-    bool selectBestFromProc(const StarNtosFoundProcess& proc, uint64_t& outCr3, uint32_t& outSize) const;
+    /// 综合评估候选 CR3：PE 有效性 + 非静态影子优先 + 动态数据页（LocalPlayer Origin / EntityList）可读性
+    CandidateScore scoreCandidateCr3(uint64_t cr3, uint64_t baseAddress, uint64_t staticCr3) const;
+
+    /// 从候选 CR3 集合中评分选优（解决 obs[0]/obs[1] 乱序及静态/过期影子表诱饵问题）
+    bool selectBestFromCandidates(const StarNtosFoundProcess& proc,
+                                  const std::vector<uint64_t>& extraCandidates,
+                                  const std::array<uint64_t, STAR_NTOS_ADDRESS_SPACES>* previousObs,
+                                  uint64_t preferredActive,
+                                  uint64_t& outCr3,
+                                  uint32_t& outSize,
+                                  bool& outDynamicOk) const;
 
     mutable std::mutex mutex_;
+    mutable std::mutex trackMutex_;
     TargetProcessInfo info_{};
     Cr3Diagnostics diag_{};
     bool ntosInitialized_ = false;

@@ -1,6 +1,8 @@
 #include "core/cr3_resolver.hpp"
+#include "game/offsets.hpp"
 #include <Windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -32,13 +34,90 @@ bool Cr3Resolver::verifyCr3WithPe(uint64_t cr3, uint64_t baseAddress, uint32_t& 
     return true;
 }
 
-bool Cr3Resolver::selectBestFromProc(const StarNtosFoundProcess& proc,
-                                     uint64_t& outCr3,
-                                     uint32_t& outSize) const {
-    // 优先验证 observed_cr3（若存在多个不同页表根，影子 CR3 通常在后位或首位）
-    // 先尝试静态 cr3，再遍历 observed_cr3[0..3]
+Cr3Resolver::CandidateScore Cr3Resolver::scoreCandidateCr3(
+    uint64_t cr3, uint64_t baseAddress, uint64_t staticCr3) const {
+    CandidateScore res{};
+    if (!verifyCr3WithPe(cr3, baseAddress, res.imageSize)) {
+        return res;
+    }
+    res.peOk = true;
+    res.score = 1;
+
+    // 1. 强优先选择非 _KPROCESS.DirectoryTableBase 的硬件影子 CR3
+    //    反作弊常将静态 DTB 设为保留了 PE 头与 ViewMatrix 的诱饵/半映射表，
+    //    而 observed_cr3[0] 与 [1] 在多核间可能发生顺序对调，绝不能因索引顺序误选 staticCr3。
+    if (staticCr3 != 0 && cr3 != staticCr3) {
+        res.score += 100;
+    }
+
+    // 2. 用动态游戏数据页验真（LocalPlayer -> *entOriginPtr 与 ENTITY_LIST 首段页）：
+    //    静态 DTB 与部分被隔离页表能通过 MZ+PE，但在读 *originPtr / ENTITY_LIST 时返回不可达或全零。
+    const auto off = star::game::OffsetStore::instance().snapshot();
+    if (off.localPlayer != 0) {
+        uint64_t lp = 0;
+        StarMemoryReply rLp = star_read_gva(
+            STAR_SPACE_GUEST, cr3, baseAddress + off.localPlayer, &lp, sizeof(lp));
+        if (rLp.status == STAR_STATUS_OK && rLp.bytes_or_pa == sizeof(lp) &&
+            lp >= 0x10000ULL && lp < 0x00007FFFFFFFFFFFULL) {
+            res.score += 10;
+
+            uint64_t originPtr = 0;
+            StarMemoryReply rOp = star_read_gva(
+                STAR_SPACE_GUEST, cr3, lp + off.entOriginPtr, &originPtr, sizeof(originPtr));
+            if (rOp.status == STAR_STATUS_OK && rOp.bytes_or_pa == sizeof(originPtr) &&
+                originPtr >= 0x10000ULL && originPtr < 0x00007FFFFFFFFFFFULL) {
+                res.score += 10;
+
+                float org[3] = {};
+                StarMemoryReply rOrg = star_read_gva(
+                    STAR_SPACE_GUEST, cr3, originPtr, org, sizeof(org));
+                if (rOrg.status == STAR_STATUS_OK && rOrg.bytes_or_pa == sizeof(org) &&
+                    std::isfinite(org[0]) && std::isfinite(org[1]) && std::isfinite(org[2])) {
+                    res.score += 20;
+                    if (std::fabs(org[0]) > 1e-3f ||
+                        std::fabs(org[1]) > 1e-3f ||
+                        std::fabs(org[2]) > 1e-3f) {
+                        res.score += 40;
+                        res.dynamicOk = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 抽检 ENTITY_LIST 前 64 槽是否存在非空实体指针（静态 CR3 通常整页不可达/全零）
+    if (off.entityList != 0) {
+        struct RawEntSlot { uint64_t ptr; uint64_t pad[3]; };
+        RawEntSlot slots[64]{};
+        StarMemoryReply rEl = star_read_gva(
+            STAR_SPACE_GUEST, cr3, baseAddress + off.entityList, slots, sizeof(slots));
+        if (rEl.status == STAR_STATUS_OK && rEl.bytes_or_pa >= sizeof(slots)) {
+            int nonNull = 0;
+            for (const auto& s : slots) {
+                if (s.ptr >= 0x10000ULL && s.ptr < 0x00007FFFFFFFFFFFULL) {
+                    ++nonNull;
+                }
+            }
+            if (nonNull > 0) {
+                res.score += 15;
+                res.dynamicOk = true;
+            }
+        }
+    }
+
+    return res;
+}
+
+bool Cr3Resolver::selectBestFromCandidates(
+    const StarNtosFoundProcess& proc,
+    const std::vector<uint64_t>& extraCandidates,
+    const std::array<uint64_t, STAR_NTOS_ADDRESS_SPACES>* previousObs,
+    uint64_t preferredActive,
+    uint64_t& outCr3,
+    uint32_t& outSize,
+    bool& outDynamicOk) const {
     std::vector<uint64_t> candidates;
-    candidates.reserve(1 + STAR_NTOS_ADDRESS_SPACES);
+    candidates.reserve(1 + STAR_NTOS_ADDRESS_SPACES + extraCandidates.size());
 
     auto pushUnique = [&](uint64_t v) {
         if (v == 0) return;
@@ -47,23 +126,57 @@ bool Cr3Resolver::selectBestFromProc(const StarNtosFoundProcess& proc,
         }
     };
 
-    // 若静态 cr3 已失效但 observed_cr3 有值，优先保留稳定可访问者；
-    // 先测 observed_cr3[1..3] 再测 [0] 与 staticCr3，确保被影子页表遮蔽时直接切入真实硬件根
-    for (uint32_t i = 1; i < STAR_NTOS_ADDRESS_SPACES; ++i) {
+    for (uint32_t i = 0; i < STAR_NTOS_ADDRESS_SPACES; ++i) {
         pushUnique(proc.observed_cr3[i]);
     }
-    pushUnique(proc.observed_cr3[0]);
+    for (uint64_t ex : extraCandidates) {
+        pushUnique(ex);
+    }
     pushUnique(proc.cr3);
 
+    auto wasPreviouslySeen = [&](uint64_t c) -> bool {
+        if (!previousObs) return false;
+        for (uint64_t prev : *previousObs) {
+            if (prev == c && c != 0) return true;
+        }
+        return false;
+    };
+
+    bool found = false;
+    int bestTotalScore = -1;
+    uint64_t bestCand = 0;
+    uint32_t bestSize = 0;
+    bool bestDyn = false;
+
     for (uint64_t cand : candidates) {
-        uint32_t sz = 0;
-        if (verifyCr3WithPe(cand, proc.base_address, sz)) {
-            outCr3 = cand;
-            outSize = sz;
-            return true;
+        CandidateScore sc = scoreCandidateCr3(cand, proc.base_address, proc.cr3);
+        if (!sc.peOk) continue;
+
+        int total = sc.score;
+        // 本轮追踪窗口刚新发现的非静态影子 CR3，优先于历史残留的旧影子 CR3
+        if (previousObs && cand != proc.cr3 && !wasPreviouslySeen(cand)) {
+            total += 10;
+        }
+        // 分数完全相同时保持当前已绑定根，避免无意义切换抖动
+        if (preferredActive != 0 && cand == preferredActive) {
+            total += 1;
+        }
+
+        if (!found || total > bestTotalScore) {
+            found = true;
+            bestTotalScore = total;
+            bestCand = cand;
+            bestSize = sc.imageSize;
+            bestDyn = sc.dynamicOk;
         }
     }
-    return false;
+
+    if (found) {
+        outCr3 = bestCand;
+        outSize = bestSize;
+        outDynamicOk = bestDyn;
+    }
+    return found;
 }
 
 bool Cr3Resolver::resolveByName(const std::string& processName, bool enableTrackFallback) {
@@ -77,23 +190,29 @@ bool Cr3Resolver::resolveByName(const std::string& processName, bool enableTrack
         return false;
     }
 
-    uint64_t bestCr3 = 0;
-    uint32_t peSize = proc.image_size;
-    bool ok = selectBestFromProc(proc, bestCr3, peSize);
-
-    // 若静态 CR3 被反作弊抹除/隔离导致 PE 验真失败，开启短时硬件 CR3 捕获窗口
-    if (!ok && enableTrackFallback) {
+    // 附着时主动开启一次硬件 CR3 追踪窗口（即使 observed_cr3 已有历史缓存也不盲从旧值）
+    if (enableTrackFallback) {
         {
             std::lock_guard<std::mutex> lk(mutex_);
             info_.pid = proc.pid;
             info_.baseAddress = proc.base_address;
             info_.ntosLayout = proc.layout;
             info_.imageName = processName;
+            info_.staticCr3 = proc.cr3;
+            info_.imageSize = proc.image_size;
+            info_.matchSource = proc.source;
+            info_.observedCr3 = {};
+            info_.activeCr3 = 0;
         }
-        if (captureShadowCr3(16, 300)) {
+        if (captureShadowCr3(16, 150)) {
             return true;
         }
     }
+
+    uint64_t bestCr3 = 0;
+    uint32_t peSize = proc.image_size;
+    bool dynOk = false;
+    bool ok = selectBestFromCandidates(proc, {}, nullptr, 0, bestCr3, peSize, dynOk);
 
     std::lock_guard<std::mutex> lk(mutex_);
     info_.pid = proc.pid;
@@ -113,12 +232,14 @@ bool Cr3Resolver::resolveByName(const std::string& processName, bool enableTrack
     diag_.observedCr3 = info_.observedCr3;
     diag_.usingShadowCr3 = (info_.activeCr3 != 0 && info_.activeCr3 != info_.staticCr3);
     diag_.lastEvent = ok
-        ? (diag_.usingShadowCr3 ? "已锁定影子 CR3 并通过 PE 验真" : "已锁定标准 CR3 并通过 PE 验真")
+        ? (diag_.usingShadowCr3 ? "已锁定影子 CR3 并通过 PE+动态页验真" : "已锁定标准 CR3 并通过 PE 验真")
         : "PE 验真失败（目标可能处于保护态或刚启动）";
     return ok;
 }
 
 bool Cr3Resolver::captureShadowCr3(uint64_t maxTrackedProcesses, uint32_t waitMs) {
+    std::lock_guard<std::mutex> trkLock(trackMutex_);
+
     TargetProcessInfo snapshot;
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -160,31 +281,34 @@ bool Cr3Resolver::captureShadowCr3(uint64_t maxTrackedProcesses, uint32_t waitMs
         return false;
     }
 
-    uint64_t bestCr3 = 0;
-    uint32_t peSize = refreshed.image_size;
-    bool ok = selectBestFromProc(refreshed, bestCr3, peSize);
-
-    // 若 observed_cr3 未命中，进一步遍历 StarNtosDump 的 address_spaces[4]
-    if (!ok) {
+    // 同时采集 StarNtosDump 中该进程的 address_spaces[4] 作为补充候选池
+    std::vector<uint64_t> extra;
+    {
         auto dump = std::make_unique<StarNtosDump>();
         if (star_ntos_dump(dump.get()) == STAR_STATUS_OK &&
             star_validate_header(&dump->header, STAR_MAGIC_NTOS_DUMP, sizeof(*dump)) == 0) {
-            for (uint32_t i = 0; i < STAR_NTOS_MAX_PROCESSES && !ok; ++i) {
+            for (uint32_t i = 0; i < STAR_NTOS_MAX_PROCESSES; ++i) {
                 const auto& p = dump->processes[i];
                 if (p.id == snapshot.pid || p.base_address == snapshot.baseAddress) {
                     for (uint32_t k = 0; k < STAR_NTOS_ADDRESS_SPACES; ++k) {
-                        uint32_t sz = 0;
-                        if (verifyCr3WithPe(p.address_spaces[k], snapshot.baseAddress, sz)) {
-                            bestCr3 = p.address_spaces[k];
-                            peSize = sz;
-                            ok = true;
-                            break;
-                        }
+                        if (p.address_spaces[k] != 0) extra.push_back(p.address_spaces[k]);
                     }
                 }
             }
         }
     }
+
+    uint64_t bestCr3 = 0;
+    uint32_t peSize = refreshed.image_size;
+    bool dynOk = false;
+    const bool hasBeforeObs =
+        std::any_of(snapshot.observedCr3.begin(), snapshot.observedCr3.end(),
+                    [](uint64_t v) { return v != 0; });
+    bool ok = selectBestFromCandidates(
+        refreshed, extra,
+        hasBeforeObs ? &snapshot.observedCr3 : nullptr,
+        snapshot.activeCr3,
+        bestCr3, peSize, dynOk);
 
     std::lock_guard<std::mutex> lk(mutex_);
     info_.staticCr3 = refreshed.cr3;
@@ -192,7 +316,7 @@ bool Cr3Resolver::captureShadowCr3(uint64_t maxTrackedProcesses, uint32_t waitMs
         info_.observedCr3[i] = refreshed.observed_cr3[i];
     }
     if (ok) {
-        if (info_.activeCr3 != bestCr3) diag_.rotationCount++;
+        if (info_.activeCr3 != 0 && info_.activeCr3 != bestCr3) diag_.rotationCount++;
         info_.activeCr3 = bestCr3;
         info_.imageSize = peSize;
     }
@@ -200,11 +324,15 @@ bool Cr3Resolver::captureShadowCr3(uint64_t maxTrackedProcesses, uint32_t waitMs
     diag_.staticCr3 = info_.staticCr3;
     diag_.observedCr3 = info_.observedCr3;
     diag_.usingShadowCr3 = (info_.activeCr3 != 0 && info_.activeCr3 != info_.staticCr3);
-    diag_.lastEvent = ok ? "硬件追踪窗口成功捕获有效 CR3" : "追踪窗口未发现可用 CR3";
+    diag_.lastEvent = ok
+        ? (diag_.usingShadowCr3 ? "硬件追踪窗口锁定有效影子 CR3" : "硬件追踪窗口锁定标准 CR3")
+        : "追踪窗口未发现可用 CR3";
     return ok;
 }
 
-bool Cr3Resolver::revalidateOrRotate() {
+bool Cr3Resolver::revalidateOrRotate(bool forceTrackRefresh,
+                                     bool requireDynamicOrigin,
+                                     uint32_t trackWaitMs) {
     TargetProcessInfo snap;
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -212,17 +340,25 @@ bool Cr3Resolver::revalidateOrRotate() {
     }
     if (snap.pid == 0 || snap.baseAddress == 0) return false;
 
-    uint32_t dummySz = 0;
-    if (verifyCr3WithPe(snap.activeCr3, snap.baseAddress, dummySz)) {
-        return true; // 当前 CR3 依然有效，无需轮换
+    if (!forceTrackRefresh) {
+        CandidateScore cur = scoreCandidateCr3(snap.activeCr3, snap.baseAddress, snap.staticCr3);
+        const bool isStaticAlias = (snap.staticCr3 != 0 && snap.activeCr3 == snap.staticCr3);
+        if (cur.peOk && !isStaticAlias && (!requireDynamicOrigin || cur.dynamicOk)) {
+            return true;
+        }
     }
 
-    // 当前 CR3 已失效（目标发生轮换根切换）：先按 PID 重取一次并验真，失败再开启追踪窗口
+    // 优先通过短时硬件追踪窗口捕获最新轮换根，捕获失败时再按 PID 候选项降级重选
+    if (captureShadowCr3(16, trackWaitMs)) {
+        return true;
+    }
+
     StarNtosFoundProcess proc{};
     if (star_ntos_find_by_pid(snap.pid, 0, &proc) == STAR_STATUS_OK && proc.found) {
         uint64_t nextCr3 = 0;
         uint32_t sz = 0;
-        if (selectBestFromProc(proc, nextCr3, sz)) {
+        bool dynOk = false;
+        if (selectBestFromCandidates(proc, {}, &snap.observedCr3, snap.activeCr3, nextCr3, sz, dynOk)) {
             std::lock_guard<std::mutex> lk(mutex_);
             if (info_.activeCr3 != nextCr3) diag_.rotationCount++;
             info_.activeCr3 = nextCr3;
@@ -235,12 +371,12 @@ bool Cr3Resolver::revalidateOrRotate() {
             diag_.staticCr3 = info_.staticCr3;
             diag_.observedCr3 = info_.observedCr3;
             diag_.usingShadowCr3 = (info_.activeCr3 != info_.staticCr3);
-            diag_.lastEvent = "检测到根失效，已热切换到新 CR3";
+            diag_.lastEvent = "检测到根失效或诱饵静态根，已热切换到高分 CR3";
             return true;
         }
     }
 
-    return captureShadowCr3(16, 200);
+    return false;
 }
 
 uint64_t Cr3Resolver::activeCr3() const {

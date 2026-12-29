@@ -73,8 +73,9 @@ bool OffsetStore::loadFromJson(const std::string& path) {
     next.entHealth        = parseHexOrDec(j, "entHealth", next.entHealth);
     next.entTeam          = parseHexOrDec(j, "entTeam", next.entTeam);
     next.entSignifierPtr  = parseHexOrDec(j, "entSignifierPtr", next.entSignifierPtr);
-    next.entLifeState     = parseHexOrDec(j, "entLifeState", next.entLifeState);
-    next.entBoneObj       = parseHexOrDec(j, "entBoneObj", next.entBoneObj);
+    next.entLifeState       = parseHexOrDec(j, "entLifeState", next.entLifeState);
+    next.entBoneMaxComputed = parseHexOrDec(j, "entBoneMaxComputed", next.entBoneMaxComputed);
+    next.entBoneObj         = parseHexOrDec(j, "entBoneObj", next.entBoneObj);
     next.entCStudioHdr    = parseHexOrDec(j, "entCStudioHdr", next.entCStudioHdr);
     next.cstudioShdrOff   = parseHexOrDec(j, "cstudioShdrOff", next.cstudioShdrOff);
 
@@ -100,8 +101,9 @@ bool OffsetStore::saveToJson(const std::string& path) const {
     j["entHealth"]        = toHexStr(t.entHealth);
     j["entTeam"]          = toHexStr(t.entTeam);
     j["entSignifierPtr"]  = toHexStr(t.entSignifierPtr);
-    j["entLifeState"]     = toHexStr(t.entLifeState);
-    j["entBoneObj"]       = toHexStr(t.entBoneObj);
+    j["entLifeState"]       = toHexStr(t.entLifeState);
+    j["entBoneMaxComputed"] = toHexStr(t.entBoneMaxComputed);
+    j["entBoneObj"]         = toHexStr(t.entBoneObj);
     j["entCStudioHdr"]    = toHexStr(t.entCStudioHdr);
     j["cstudioShdrOff"]   = toHexStr(t.cstudioShdrOff);
 

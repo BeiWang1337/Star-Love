@@ -32,8 +32,9 @@ struct OffsetTable {
     uint64_t entHealth        = 0x330;  ///< m_iHealth (int32)
     uint64_t entTeam          = 0x340;  ///< m_iTeamNum (int32)
     uint64_t entSignifierPtr  = 0x478;  ///< m_iSignifierName 指针 ("player"/"npc_dummie")
-    uint64_t entLifeState     = 0x698;  ///< m_lifeState (uint8, 0=存活)
-    uint64_t entBoneObj       = 0xde8;  ///< 骨骼对象指针（*boneObj -> BoneMatrix3x4[]）
+    uint64_t entLifeState       = 0x698;  ///< m_lifeState (uint8, 0=存活)
+    uint64_t entBoneMaxComputed = 0xde0;  ///< 骨骼实时计算上限索引 (uint16_t, 见 GetBoneOrMatrix)
+    uint64_t entBoneObj         = 0xde8;  ///< 骨骼对象指针（*boneObj -> BoneMatrix3x4[]）
     uint64_t entCStudioHdr    = 0xfd0;  ///< CStudioHdr 指针（*(cstudio + 0x08) -> studiohdr_t*）
     uint64_t cstudioShdrOff   = 0x08;   ///< CStudioHdr -> studiohdr_t*
 };

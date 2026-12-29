@@ -13,7 +13,7 @@ EntityScanner::EntityScanner(core::MemoryAccessor& mem,
 
 void EntityScanner::reset() {
     roster_.clear();
-    cachedMatrixPtr_ = 0;
+    cachedMatrixPtr_.store(0, std::memory_order_release);
     lastLevelName_.clear();
     lastRosterRebuild_ = {};
     matrixEst_.reset();
@@ -21,13 +21,14 @@ void EntityScanner::reset() {
 }
 
 bool EntityScanner::readViewMatrix(uint64_t gameBase, const OffsetTable& off, Matrix4x4& outMat) {
-    // 优先使用缓存的 ViewMatrix 指针（1 次 VMMCALL）
-    if (core::isValidUserPtr(cachedMatrixPtr_, 64)) {
-        if (mem_.readExact(cachedMatrixPtr_, outMat.m.data(), 64) == 64) {
+    // 优先使用缓存的 ViewMatrix 指针（1 次 VMMCALL，原子无锁读写）
+    uint64_t cachedPtr = cachedMatrixPtr_.load(std::memory_order_acquire);
+    if (core::isValidUserPtr(cachedPtr, 64)) {
+        if (mem_.readExact(cachedPtr, outMat.m.data(), 64) == 64) {
             outMat.valid = true;
             if (outMat.isFinite()) return true;
         }
-        cachedMatrixPtr_ = 0;
+        cachedMatrixPtr_.compare_exchange_strong(cachedPtr, 0, std::memory_order_acq_rel);
     }
 
     // 缓存失效时用 3 跳指针链重新解析: *( *(base + VIEW_RENDER) + VIEW_MATRIX )
@@ -45,7 +46,7 @@ bool EntityScanner::readViewMatrix(uint64_t gameBase, const OffsetTable& off, Ma
     outMat.valid = true;
     if (!outMat.isFinite()) return false;
 
-    cachedMatrixPtr_ = matPtr;
+    cachedMatrixPtr_.store(matPtr, std::memory_order_release);
     return true;
 }
 
@@ -56,6 +57,12 @@ void EntityScanner::refreshViewMatrixFast(uint64_t gameBase) {
     if (readViewMatrix(gameBase, off, mat)) {
         matrixEst_.publish(mat, std::chrono::steady_clock::now(), true);
     }
+}
+
+bool EntityScanner::fetchLatestViewMatrix(uint64_t gameBase, Matrix4x4& outMat) {
+    if (gameBase == 0) return false;
+    OffsetTable off = OffsetStore::instance().snapshot();
+    return readViewMatrix(gameBase, off, outMat);
 }
 
 bool EntityScanner::rebuildRoster(uint64_t gameBase,
@@ -231,7 +238,7 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
     if (snap->levelName != lastLevelName_) {
         lastLevelName_ = snap->levelName;
         roster_.clear();
-        cachedMatrixPtr_ = 0;
+        cachedMatrixPtr_.store(0, std::memory_order_release);
     }
 
     if (!core::isValidUserPtr(localEnt, 0x1000)) {
@@ -249,12 +256,18 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
     mem_.read(localEnt + off.entShieldMax, snap->local.shieldMax);
     mem_.read(localEnt + off.entTeam, snap->local.team);
     mem_.read(localEnt + off.entVecVelocity, snap->local.velocity);
+    bool localOriginOk = false;
     if (core::isValidUserPtr(localOriginPtr, 12)) {
-        mem_.read(localOriginPtr, snap->local.position);
+        localOriginOk = mem_.read(localOriginPtr, snap->local.position);
     }
+    const bool localPosNonZero =
+        std::fabs(snap->local.position.x) > 1e-3f ||
+        std::fabs(snap->local.position.y) > 1e-3f ||
+        std::fabs(snap->local.position.z) > 1e-3f;
     snap->local.ptr = localEnt;
     snap->local.vtable = localVt;
-    snap->local.valid = snap->local.position.isFinite() && snap->local.team > 0;
+    snap->local.valid = localOriginOk && snap->local.position.isFinite() &&
+                        localPosNonZero && snap->local.team > 0;
 
     if (!snap->inGame) {
         snap->scanMs = std::chrono::duration<double, std::milli>(
@@ -262,9 +275,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         return snap;
     }
 
-    // ---- 周期重建名册（每 350ms 或空表时）----
+    // ---- 周期重建名册（每 500ms 或空表时）----
     auto now = std::chrono::steady_clock::now();
-    if (roster_.empty() || (now - lastRosterRebuild_) >= std::chrono::milliseconds(350)) {
+    if (roster_.empty() || (now - lastRosterRebuild_) >= std::chrono::milliseconds(500)) {
         rebuildRoster(gameBase, off, localEnt, localVt, includeDummies);
         lastRosterRebuild_ = now;
     }
@@ -276,13 +289,14 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         return snap;
     }
 
-    // ---- 阶段 B 第 1 轮：批读名册中实体的实时属性、*originPtr 与 *boneObj ----
+    // ---- 阶段 B 第 1 轮：批读名册中实体的实时属性、*originPtr、*boneObj 与 maxComputedBone ----
     struct LiveFields {
         int32_t  health = 0;
         int32_t  shield = 0;
         int32_t  shieldMax = 0;
         int32_t  team = 0;
         uint8_t  lifeState = 0;
+        uint16_t maxComputedBone = 0;
         Vec3     velocity{};
         Vec3     origin{};
         uint64_t boneArr = 0;
@@ -293,7 +307,7 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
     star_touch_writable(live.data(), live.size() * sizeof(LiveFields));
 
     std::vector<StarBatchReadItem> items;
-    items.reserve(roster_.size() * 10);
+    items.reserve(roster_.size() * 11);
     for (size_t i = 0; i < roster_.size(); ++i) {
         const auto& r = roster_[i];
         auto push = [&](uint64_t addr, void* dst, uint32_t len) {
@@ -309,6 +323,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         push(r.ent + off.entShieldMax,    &live[i].shieldMax,   4);
         push(r.ent + off.entTeam,         &live[i].team,        4);
         push(r.ent + off.entLifeState,    &live[i].lifeState,   1);
+        if (off.entBoneMaxComputed != 0) {
+            push(r.ent + off.entBoneMaxComputed, &live[i].maxComputedBone, sizeof(uint16_t));
+        }
         push(r.ent + off.entVecVelocity,  &live[i].velocity,    sizeof(Vec3));
         push(r.ent + off.entOriginPtr,    &live[i].originPtrNow,8);
         push(r.ent + off.entBoneObj,      &live[i].boneObjNow,  8);
@@ -346,6 +363,7 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
             bmap.bones = kUcReferenceBones;
             bmap.maxBoneIndex = 46;
         }
+        bmap.maxBoneIndex = std::clamp(bmap.maxBoneIndex, 0, 511);
         size_t bytes = static_cast<size_t>(bmap.maxBoneIndex + 1) * sizeof(BoneMatrix3x4);
         jobs.push_back({i, bmap, totalBoneBytes, bytes});
         totalBoneBytes += bytes;
@@ -394,19 +412,91 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
             if (items[k].status == STAR_STATUS_OK && items[k].bytes >= jb.sliceBytes) {
                 const auto* mats = reinterpret_cast<const BoneMatrix3x4*>(
                     bonePool.data() + jb.poolOffset);
-                bool allOk = true;
+
+                // 读取引擎实时计算骨骼上界 ent + 0xDE0 (Dummy=32, Revenant=41)，高于此索引的尾部骨骼未参与 SetupBones 实时写入
+                const uint16_t computedLimit =
+                    (off.entBoneMaxComputed != 0 && lf.maxComputedBone > 0 && lf.maxComputedBone < 512)
+                    ? lf.maxComputedBone
+                    : 0;
+                const int numBonesLimit =
+                    (jb.map.numBones > 0 && jb.map.numBones < 512)
+                    ? static_cast<int>(jb.map.numBones)
+                    : 512;
+
+                // 1) 逐关节读取并做边界/计算上限/矩阵基向量/非零校验（彻底杜绝 Dummy >=33 脚掌滞留 bind pose 问题）
+                std::array<Vec3, kJointCount> locals{};
                 for (int j = 0; j < kJointCount; ++j) {
-                    Vec3 localJoint = mats[jb.map.bones[j]].translation();
-                    if (!localJoint.isFinite()) {
-                        allOk = false;
-                        break;
+                    const int boneIdx = jb.map.bones[j];
+                    if (boneIdx < 0 || boneIdx > jb.map.maxBoneIndex || boneIdx >= numBonesLimit) {
+                        es.jointValid[j] = 0;
+                        continue;
                     }
-                    es.joints[j] = lf.origin + localJoint;
+                    if (computedLimit > 0 && boneIdx > static_cast<int>(computedLimit)) {
+                        es.jointValid[j] = 0;
+                        continue;
+                    }
+                    const auto& bm = mats[boneIdx];
+                    const Vec3 lj = bm.translation();
+                    const float rotNormSq = bm.m[0] * bm.m[0] + bm.m[1] * bm.m[1] + bm.m[2] * bm.m[2];
+                    const float posNormSq = lj.x * lj.x + lj.y * lj.y + lj.z * lj.z;
+                    if (!lj.isFinite() || rotNormSq < 0.1f || posNormSq < 0.01f) {
+                        es.jointValid[j] = 0;
+                        continue;
+                    }
+                    locals[j] = lj;
+                    es.joints[j] = lf.origin + lj;
+                    es.jointValid[j] = 1;
                 }
-                es.hasSkeleton = allOk;
+
+                // 2) 以骨盆/上胸为解剖学锚点剔除明显飞出或 LOD 停更的僵尸骨骼（例如 Dummy >=33 的脚趾）
+                const bool hasAnchor = (es.jointValid[JOINT_PELVIS] != 0);
+                const Vec3 anchor = hasAnchor ? locals[JOINT_PELVIS] : Vec3{0.0f, 0.0f, 35.0f};
+                for (int j = 0; j < kJointCount; ++j) {
+                    if (!es.jointValid[j]) continue;
+                    if ((locals[j] - anchor).length() > 95.0f) {
+                        es.jointValid[j] = 0;
+                    }
+                }
+
+                auto validateFootBall = [&](int ankleSlot, int ballSlot) {
+                    if (!es.jointValid[ballSlot]) return;
+                    if (!es.jointValid[ankleSlot]) {
+                        es.jointValid[ballSlot] = 0;
+                        return;
+                    }
+                    const Vec3 delta = locals[ballSlot] - locals[ankleSlot];
+                    const float dist = delta.length();
+                    // 正常前掌距脚踝约 4~11u，若超过 16u 或明显高于脚踝说明是未随动作更新的旧缓冲
+                    if (dist < 0.01f || dist > 16.0f || delta.z > 4.0f) {
+                        es.jointValid[ballSlot] = 0;
+                    }
+                };
+                validateFootBall(JOINT_L_ANKLE, JOINT_L_BALL);
+                validateFootBall(JOINT_R_ANKLE, JOINT_R_BALL);
+
+                // 3) 若关键躯干连线出现超长畸变段（如超过 42u），剔除异常端节点
+                for (int l = 0; l < kUcLinkCount; ++l) {
+                    int a = kSkeletonLinks[l][0];
+                    int b = kSkeletonLinks[l][1];
+                    if (es.jointValid[a] && es.jointValid[b]) {
+                        if (es.joints[a].distanceTo(es.joints[b]) > 42.0f) {
+                            // 优先保留靠近躯干中心的前驱节点
+                            es.jointValid[b] = 0;
+                        }
+                    }
+                }
+
+                es.hasSkeleton = (es.jointValid[JOINT_HEAD] && es.jointValid[JOINT_CHEST_UPPER] && es.jointValid[JOINT_PELVIS]);
             }
             snap->entities.push_back(std::move(es));
         }
+    }
+
+    // 紧接着骨骼池再次刷取一次最新 ViewMatrix，缩小实体与相机视角之间的采样子帧差
+    Matrix4x4 vmAfter{};
+    if (readViewMatrix(gameBase, off, vmAfter)) {
+        matrixEst_.publish(vmAfter, std::chrono::steady_clock::now(), true);
+        snap->viewMatrix = vmAfter;
     }
 
     snap->cachedModels = studioCache_.cachedModelCount();

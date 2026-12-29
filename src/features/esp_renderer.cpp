@@ -105,6 +105,11 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
 
         if (ent.hasSkeleton) {
             for (int j = 0; j < game::kJointCount; ++j) {
+                if (!ent.jointValid[j]) continue;
+                if (!cfg.esp.includeFootLinks &&
+                    (j == game::JOINT_L_BALL || j == game::JOINT_R_BALL)) {
+                    continue;
+                }
                 pts[j] = game::worldToScreen(ent.joints[j], viewMatrix, screenW, screenH);
                 if (pts[j].visible) {
                     anyVisible = true;
@@ -164,12 +169,14 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
             for (int l = 0; l < linkCount; ++l) {
                 int a = game::kSkeletonLinks[l][0];
                 int b = game::kSkeletonLinks[l][1];
-                if (pts[a].visible && pts[b].visible) {
+                if (ent.jointValid[a] && ent.jointValid[b] && pts[a].visible && pts[b].visible) {
                     dl->AddLine({pts[a].x, pts[a].y}, {pts[b].x, pts[b].y},
                                 skelCol, cfg.esp.skeletonThickness);
                 }
             }
-            if (cfg.esp.showHeadCircle && pts[game::JOINT_HEAD].visible && pts[game::JOINT_NECK].visible) {
+            if (cfg.esp.showHeadCircle &&
+                ent.jointValid[game::JOINT_HEAD] && ent.jointValid[game::JOINT_NECK] &&
+                pts[game::JOINT_HEAD].visible && pts[game::JOINT_NECK].visible) {
                 float neckLen = std::hypot(pts[game::JOINT_HEAD].x - pts[game::JOINT_NECK].x,
                                            pts[game::JOINT_HEAD].y - pts[game::JOINT_NECK].y);
                 float rHead = std::clamp(neckLen * 0.9f, 3.0f, 18.0f);

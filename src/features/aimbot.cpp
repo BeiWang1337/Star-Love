@@ -57,7 +57,7 @@ void Aimbot::tick(const game::WorldSnapshot* snap,
         float distM = game::unitsToMeters(distUnits);
         if (distM > cfg.aimbot.maxDistance) continue;
 
-        game::Vec3 targetPos = ent.hasSkeleton
+        game::Vec3 targetPos = (ent.hasSkeleton && ent.jointValid[jointSlot])
                                    ? ent.joints[jointSlot]
                                    : (ent.position + game::Vec3{0.0f, 0.0f, 60.0f});
 
