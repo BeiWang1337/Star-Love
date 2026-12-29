@@ -30,7 +30,12 @@ public:
     /// 提交 ImGui 绘制并 Present
     void endFrame(int fpsLimit);
 
+    /// 若目标窗口客户区发生变化（如窗口模式/非 100% DPI 缩放），自动同步覆盖层位置与分辨率
+    void syncToTargetPid(uint64_t targetPid);
+
     void setClickThrough(bool enable);
+    int posX() const { return posX_; }
+    int posY() const { return posY_; }
     int width() const { return width_; }
     int height() const { return height_; }
     HWND hwnd() const { return hwnd_; }
@@ -45,6 +50,8 @@ private:
 
     HWND hwnd_ = nullptr;
     WNDCLASSEXW wc_{};
+    int posX_ = 0;
+    int posY_ = 0;
     int width_ = 1920;
     int height_ = 1080;
     bool clickThrough_ = true;

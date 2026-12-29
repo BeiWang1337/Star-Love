@@ -239,6 +239,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         lastLevelName_ = snap->levelName;
         roster_.clear();
         cachedMatrixPtr_.store(0, std::memory_order_release);
+    } else if ((sequence_ % 240ULL) == 0) {
+        // 每 ~1s 使缓存指针重置一次并通过 3 跳链核对最新地址，防止切换视频比例/分辨率后旧指针残留
+        cachedMatrixPtr_.store(0, std::memory_order_release);
     }
 
     if (!core::isValidUserPtr(localEnt, 0x1000)) {

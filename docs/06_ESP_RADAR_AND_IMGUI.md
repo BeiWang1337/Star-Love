@@ -1,38 +1,40 @@
-# 06 - DirectX 11 + DWM + Dear ImGui 透明覆盖层、ESP 与 2D 雷达
+# 06 - DirectX 11 + DWM + Dear ImGui 透明覆盖层、UI 动效系统与 ESP 预览
 
-> 对应源码：[src/ui/overlay_window.hpp](../src/ui/overlay_window.hpp)、[src/ui/overlay_window.cpp](../src/ui/overlay_window.cpp)、[src/ui/theme.hpp](../src/ui/theme.hpp)、[src/ui/menu_ui.hpp](../src/ui/menu_ui.hpp)、[src/features/esp_renderer.cpp](../src/features/esp_renderer.cpp)、[src/features/radar.cpp](../src/features/radar.cpp)
+> 对应源码：[src/ui/overlay_window.hpp](../src/ui/overlay_window.hpp)、[src/ui/overlay_window.cpp](../src/ui/overlay_window.cpp)、[src/ui/ui_anim.hpp](../src/ui/ui_anim.hpp)、[src/ui/ui_widgets.hpp](../src/ui/ui_widgets.hpp)、[src/ui/ui_widgets.cpp](../src/ui/ui_widgets.cpp)、[src/ui/theme.hpp](../src/ui/theme.hpp)、[src/ui/menu_ui.hpp](../src/ui/menu_ui.hpp)、[src/features/esp_renderer.cpp](../src/features/esp_renderer.cpp)、[src/features/radar.cpp](../src/features/radar.cpp)
 
 ---
 
-## 1. DWM + DirectX 11 透明置顶覆盖层机制
+## 1. DWM + DirectX 11 透明置顶覆盖层与 DPI / 客户区同步
 
-[OverlayWindow](../src/ui/overlay_window.cpp) 构建独立的全屏桌面透明覆盖窗口（不注入游戏 DLL）：
+[OverlayWindow](../src/ui/overlay_window.cpp) 构建独立桌面透明覆盖窗口（不注入游戏 DLL）：
 1. **窗口样式**：`WS_POPUP` + `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`；
-2. **全窗 Alpha 合成**：调用 `DwmExtendFrameIntoClientArea(hwnd_, &margins)`（`margins = {-1}`），配合交换链透明背景清屏色 `{0, 0, 0, 0}`，由 DWM 直接合成在游戏画面之上；
-3. **热切换鼠标穿透 (`setClickThrough`)**：
-   - 菜单收起时（`menuOpen == false`）：自动添加 `WS_EX_TRANSPARENT`，所有鼠标移动与点击 100% 透传给游戏窗口；
-   - 按下 `[INSERT]` 展开菜单时：动态移除 `WS_EX_TRANSPARENT` 并调用 `SetForegroundWindow`，允许正常点击滑块、下拉框、颜色选择器与拖拽 2D 雷达窗体；
-4. **帧率门控 (`endFrame`)**：支持自定帧率上限（默认 144 FPS），空余时间通过精确休眠控制 CPU 占用。
+2. **Per-Monitor DPI 与窗口客户区自动对齐**：创建前启用 `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)`，运行期周期调用 `syncToTargetPid()` 跟踪目标游戏 HWND 客户区左上角与分辨率（窗口/多屏/缩放环境下自动同步 `SetWindowPos` 与交换链缓冲区），避免与系统缩放或标题栏错位；
+3. **全窗 Alpha 合成**：调用 `DwmExtendFrameIntoClientArea(hwnd_, &margins)`（`margins = {-1}`），配合交换链透明清屏色 `{0, 0, 0, 0}` 由 DWM 直接合成；
+4. **热切换鼠标穿透 (`setClickThrough`)**：菜单收起瞬间立即恢复 `WS_EX_TRANSPARENT` 透传鼠标（即使此时窗口仍在执行 ~110ms 淡出动效也不影响游戏操作）；按下 `[INSERT]` 展开菜单时恢复交互；
+5. **帧率门控 (`endFrame`)**：支持自定帧率上限（默认 144 FPS），空余时间精确休眠控制 CPU 占用。
 
 ---
 
-## 2. 中文界面与交互式控制面板 (`MenuUI`)
+## 2. 现代动效 UI 系统与控制面板 (`ui_anim.hpp` / `ui_widgets.cpp` / `MenuUI`)
 
-- [theme.hpp / theme.cpp](../src/ui/theme.hpp)：开机加载 Windows 系统微软雅黑（`C:\Windows\Fonts\msyh.ttc`）完整简体中文字符集（`GetGlyphRangesChineseSimplifiedCommon`）及深灰蓝现代配色方案；
-- [MenuUI](../src/ui/menu_ui.hpp) 分为 6 个独立导航页：
-  1. **ESP 与骨骼**：透视总开关、距离、方框类型（四角/完整）、19 段骨骼及脚部连线、头圈、血条/护盾条、模型名、准星射线、自定义 RGBA 调色盘；
-  2. **自瞄与拟人化**：自瞄按键、FOV 圆、平滑度、单步像素上限、目标部位（头/颈/胸/骨盆）、弹道预测速度，以及拟人化反应延迟、手抖振幅/频率与 Perlin 游走参数；
-  3. **扳机与雷达**：骨骼射线扳机按键/像素半径/前摇/冷却配置，以及 2D 雷达位置/半径/探测距离开关；
-  4. **CR3 轮换根**：实时显示 `StaticDTB`、`ActiveCR3`、`observed_cr3[0..3]`、切根次数 `rotationCount`、拦截窗口计数与手动触发硬件捕获/重校按钮；
-  5. **Dumper 工具**：直接在界面内通过后台线程异步扫描偏移、保存 `offsets.json` / `dumped_offsets.hpp` / `studio_bones.json` 或导出平铺 PE 镜像（不阻塞主渲染循环，并使用加锁按值拷贝的 `ModulePeInfo`），并内置滚动表格预览验证结果；
-  6. **系统与配置**：开关靶场 `npc_dummie`、开关动态 `studiohdr_t`、切换平滑/预测矩阵（默认关闭固定 10ms 滞后以紧跟视角移动）、热键绑定、`config.json` 读写与安全退出按钮。
+借鉴多套开源 ImGui 动效框架设计思想，将视觉与交互动效模块化封装在 [ui_anim.hpp](../src/ui/ui_anim.hpp) 与 [ui_widgets.cpp](../src/ui/ui_widgets.cpp)：
+1. **帧率无关平滑插值 (`anim::deltaStep` / `smoothFloat` / `smoothColor`)**：采用指数衰减 $1 - e^{-\text{speed}\cdot \Delta t}$ 消除不同刷新率（60/144/240Hz）下的手感差异；
+2. **无边框黑曜石 + 曜蓝/青蓝渐变主题 (`Palette`)**：定制顶部品牌栏与实时在线状态胶囊（`HV` / `进程` / `xHCI` 呼吸灯指示点）；
+3. **导航栏动效 (`navTab`)**：内置 `ImDrawList` 抗锯齿矢量图标（不依赖第三方图标字体）、选中态文字滑移与左侧垂直指示条跨页平滑滑行 (`indicatorY_`)；
+4. **菜单与标签页转场动画**：按 `[INSERT]` 开合窗口平滑淡入淡出；切换导航页触发交叉淡入与 `8 px` 纵向平滑上浮；
+5. **自定义控件**：
+   - `toggleSwitch`：带说明副标题的全行悬停高亮 + 平滑移动胶囊圆点与光晕；
+   - `accentSliderFloat` / `accentSliderInt`：双色渐变填充进度条 + 右上数值胶囊 + 平滑跟手推杆；
+   - `espPreviewCard`：ESP 页右侧嵌入**实时战术视觉预览卡片**，所见即所得同步显示四角/完整方框、17 段呼吸姿态骨骼、头圈、血盾条与 `[BOT] T97 21m` 标签；
+   - `ToastManager`：保存/重载配置、CR3 刷新与后台 Dumper 操作完成后在屏幕右上角平滑滑入带倒计时进度条的非阻塞通知卡片。
 
 ---
 
-## 3. ESP 渲染与骨骼自适应包络算法 (`EspRenderer`)
+## 3. ESP 渲染、视角零滞后直读与配置升级
 
-1. **骨骼极值包络方框**：若实体拥有有效 `hasSkeleton`（[esp_renderer.cpp](../src/features/esp_renderer.cpp)），仅遍历通过 `jointValid[]` 校验的关节屏幕坐标取 `[minX, maxX] × [minY, maxY]`（并在默认未启用 `includeFootLinks` 时排除脚趾骨）再外扩边距；相对死板的固定高度估算，**可完美贴合玩家站立、蹲伏、滑铲与跳跃姿态**；
-2. **分段护盾与血量条**：左侧纵向绘制生命条，右侧根据 `shieldMax`（25/50/75/100/125 白/蓝/紫/金/红）自适应渲染分段护盾值。
+1. **零滞后矩阵与 `MatrixEstimator` 俯仰门限修复**：[offsets/config](../src/config/app_config.cpp) 引入 `configVersion = 2` 自动升级旧版遗留配置（关闭滞后平滑 `useSmoothedMatrix = false` 与脚趾连线 `includeFootLinks = false`），UI 帧默认每帧无锁直读当帧最新 `ViewMatrix`（`fetchLatestViewMatrix`）；同时修复 [matrix_estimator.cpp](../src/game/matrix_estimator.cpp) 中离群门限 `cNorm` 漏计 `mat[15]` 导致快速抬头/低头误锁锚点的问题；
+2. **骨骼极值包络方框**：仅遍历通过 `jointValid[]` 与 `ent + 0xDE0` 计算上限校验的关节投影极值（[esp_renderer.cpp](../src/features/esp_renderer.cpp)），并在 `EspRenderer` 左上角使用深色玻璃战术 HUD 胶囊显示帧率、扫描耗时、当前地图与 ShadowCR3 地址；
+3. **分段护盾与血量条**：左侧纵向绘制生命条，右侧根据 `shieldMax`（25/50/75/100/125 白/蓝/紫/金/红）自适应渲染分段护盾值。
 
 ---
 

@@ -53,25 +53,30 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
 
-    // ---- 1. 左上角精简状态 HUD ----
+    // ---- 1. 左上角战术玻璃状态胶囊 HUD ----
     if (cfg.esp.showHud) {
         char hud[256];
         std::snprintf(
             hud, sizeof(hud),
-            "Star-Love | %.0f FPS | 扫描 %.2fms | 地图 %s | %s 0x%llX | 目标 %zu | [INS] 菜单%s",
+            "STAR-LOVE  |  %.0f FPS  |  %.2fms  |  %s  |  %s 0x%llX  |  目标 %zu  |  [INS] %s",
             overlayFps,
             snap ? snap->scanMs : 0.0,
             (snap && !snap->levelName.empty()) ? snap->levelName.c_str() : "-",
             cr3Diag.usingShadowCr3 ? "ShadowCR3" : "CR3",
             static_cast<unsigned long long>(cr3Diag.activeCr3),
             snap ? snap->entities.size() : 0ULL,
-            menuOpen ? " (打开)" : ""
+            menuOpen ? "菜单已开启" : "打开菜单"
         );
-        dl->AddRectFilled({12.0f, 10.0f}, {12.0f + ImGui::CalcTextSize(hud).x + 16.0f, 34.0f},
-                          IM_COL32(12, 14, 20, 185), 5.0f);
-        dl->AddRect({12.0f, 10.0f}, {12.0f + ImGui::CalcTextSize(hud).x + 16.0f, 34.0f},
-                    IM_COL32(88, 166, 255, 140), 5.0f);
-        dl->AddText({20.0f, 15.0f}, IM_COL32(230, 238, 248, 245), hud);
+        const float boxW = ImGui::CalcTextSize(hud).x + 34.0f;
+        const ImVec2 hMin{14.0f, 12.0f};
+        const ImVec2 hMax{14.0f + boxW, 38.0f};
+        dl->AddRectFilled(hMin, hMax, IM_COL32(14, 17, 25, 210), 8.0f);
+        dl->AddRect(hMin, hMax, IM_COL32(110, 140, 255, 130), 8.0f, 0, 1.0f);
+        const ImU32 dotCol = (snap && snap->inGame)
+                                 ? IM_COL32(56, 217, 150, 255)
+                                 : IM_COL32(73, 198, 255, 255);
+        dl->AddCircleFilled({hMin.x + 13.0f, hMin.y + 13.0f}, 3.5f, dotCol, 12);
+        dl->AddText({hMin.x + 24.0f, hMin.y + 5.0f}, IM_COL32(236, 241, 250, 248), hud);
     }
 
     // ---- 2. 准星与 FOV 圆 ----

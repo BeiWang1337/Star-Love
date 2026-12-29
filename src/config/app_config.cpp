@@ -33,6 +33,7 @@ bool ConfigManager::loadFromFile(const std::string& path) {
     if (!j.is_object()) return false;
 
     AppConfig c = snapshot();
+    const int fileVer = j.value("configVersion", 1);
     auto readColor = [](const nlohmann::json& obj, const char* key, std::array<float, 4>& dst) {
         if (obj.contains(key) && obj[key].is_array() && obj[key].size() == 4) {
             for (size_t i = 0; i < 4; ++i) dst[i] = obj[key][i].get<float>();
@@ -125,6 +126,17 @@ bool ConfigManager::loadFromFile(const std::string& path) {
         c.system.unloadKey             = s.value("unloadKey", c.system.unloadKey);
     }
 
+    // 从 v1 (早期滞后矩阵默认开启 / 脚趾默认开启) 自动升级至 v2 零延迟与安全骨骼默认值
+    if (fileVer < 2) {
+        c.system.useSmoothedMatrix = false;
+        c.esp.includeFootLinks = false;
+        c.configVersion = 2;
+        update(c);
+        saveToFile(path);
+        return true;
+    }
+
+    c.configVersion = fileVer;
     update(c);
     return true;
 }
@@ -132,6 +144,7 @@ bool ConfigManager::loadFromFile(const std::string& path) {
 bool ConfigManager::saveToFile(const std::string& path) const {
     AppConfig c = snapshot();
     nlohmann::json j;
+    j["configVersion"] = c.configVersion;
 
     j["esp"] = {
         {"enabled", c.esp.enabled},

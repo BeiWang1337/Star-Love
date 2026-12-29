@@ -95,6 +95,7 @@ struct SystemConfig {
 
 /// 全局聚合配置
 struct AppConfig {
+    int             configVersion = 2; ///< v2: 默认关闭滞后矩阵平滑与未计算脚趾连线
     EspConfig       esp;
     RadarConfig     radar;
     HumanizerConfig humanizer;

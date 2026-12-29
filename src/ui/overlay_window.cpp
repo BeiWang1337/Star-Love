@@ -40,6 +40,9 @@ LRESULT CALLBACK OverlayWindow::wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
 }
 
 bool OverlayWindow::create(int width, int height) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    posX_   = 0;
+    posY_   = 0;
     width_  = (width > 0) ? width : GetSystemMetrics(SM_CXSCREEN);
     height_ = (height > 0) ? height : GetSystemMetrics(SM_CYSCREEN);
 
@@ -178,6 +181,47 @@ bool OverlayWindow::pumpMessages() {
         if (msg.message == WM_QUIT) return false;
     }
     return true;
+}
+
+void OverlayWindow::syncToTargetPid(uint64_t targetPid) {
+    if (!hwnd_ || targetPid == 0) return;
+    struct FindCtx {
+        DWORD pid;
+        HWND  best;
+        int   area;
+    } ctx{static_cast<DWORD>(targetPid), nullptr, 0};
+
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<FindCtx*>(lp);
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(h, &wpid);
+        if (wpid != c->pid || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        RECT rc{};
+        if (!GetClientRect(h, &rc)) return TRUE;
+        int w = rc.right - rc.left;
+        int hgt = rc.bottom - rc.top;
+        int area = w * hgt;
+        if (w > 200 && hgt > 200 && area > c->area) {
+            c->best = h;
+            c->area = area;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+
+    if (!ctx.best) return;
+    RECT cr{};
+    POINT tl{0, 0};
+    if (!GetClientRect(ctx.best, &cr) || !ClientToScreen(ctx.best, &tl)) return;
+    int cw = cr.right - cr.left;
+    int ch = cr.bottom - cr.top;
+    if (cw <= 200 || ch <= 200) return;
+
+    if (tl.x != posX_ || tl.y != posY_ || cw != width_ || ch != height_) {
+        posX_ = tl.x;
+        posY_ = tl.y;
+        SetWindowPos(hwnd_, HWND_TOPMOST, posX_, posY_, cw, ch,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
 }
 
 void OverlayWindow::beginFrame(bool menuOpen) {

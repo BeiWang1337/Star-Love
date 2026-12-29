@@ -171,9 +171,17 @@ int main() {
     star::input::HotkeyManager hotkeys;
     star::ui::MenuUI menuUi;
     bool menuOpen = true; // 首次启动默认展开菜单方便配置，按 INSERT 收起
+    auto lastWindowSync = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
     while (running.load() && !shouldExit.load()) {
         if (!overlay.pumpMessages()) break;
+
+        const auto uiNow = std::chrono::steady_clock::now();
+        if (watcher.isAttached() &&
+            (uiNow - lastWindowSync) >= std::chrono::milliseconds(250)) {
+            lastWindowSync = uiNow;
+            overlay.syncToTargetPid(cr3Resolver.info().pid);
+        }
 
         auto cfg = cfgMgr.snapshot();
         if (hotkeys.wasPressed(cfg.system.menuToggleKey)) {

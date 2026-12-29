@@ -69,6 +69,7 @@ add_executable(StarBase
     src/features/aimbot.cpp
     src/features/triggerbot.cpp
     src/ui/theme.cpp
+    src/ui/ui_widgets.cpp
     src/ui/overlay_window.cpp
     src/ui/menu_ui.cpp
 )

@@ -50,7 +50,8 @@ void MatrixEstimator::publish(const Matrix4x4& mat,
             }
             float rotNorm = std::sqrt(rotSq);
             float trNorm = std::sqrt(trSq);
-            float cNorm = std::sqrt(mat[3] * mat[3] + mat[7] * mat[7] + mat[11] * mat[11]);
+            // 注意：第 4 行平移分量 mat[15] (~7000u) 远大于近裁剪 mat[11]，抬头/低头时 mat[7] 变化由相机距原点距离决定
+            float cNorm = std::sqrt(mat[3] * mat[3] + mat[7] * mat[7] + mat[15] * mat[15]);
             float dtEval = dt + 0.001f;
             float rotCap = 5.657f * std::sin(kRotMargin * kOmegaMax * dtEval * 0.5f);
             float trCap = (kOmegaMax * cNorm + kTransMargin) * dtEval * kRotMargin;
