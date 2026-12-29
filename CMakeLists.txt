@@ -43,6 +43,7 @@ add_library(star_core STATIC
     src/core/memory.cpp
     src/core/process_watcher.cpp
     src/game/offsets.cpp
+    src/game/ballistics.cpp
     src/game/studio_hdr.cpp
     src/game/matrix_estimator.cpp
     src/game/entity_scanner.cpp

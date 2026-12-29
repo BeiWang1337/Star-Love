@@ -1,4 +1,5 @@
 #include "features/esp_renderer.hpp"
+#include "game/ballistics.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,41 @@ const char* shortModelName(const std::string& path) {
     size_t slash = path.find_last_of("/\\");
     return (slash == std::string::npos) ? path.c_str() : path.c_str() + slash + 1;
 }
+
+int mapBoneSettingToSlot(int targetBoneSetting) {
+    switch (targetBoneSetting) {
+        case 0: return game::JOINT_HEAD;
+        case 1: return game::JOINT_NECK;
+        case 2: return game::JOINT_CHEST_UPPER;
+        case 3: return game::JOINT_PELVIS;
+        default: return game::JOINT_HEAD;
+    }
+}
+
+game::Vec3 chooseGrenadeTargetAnchor(const game::EntityState& ent, game::GrenadeKind kind) {
+    if (kind == game::GrenadeKind::Frag) {
+        if (ent.hasSkeleton && ent.jointValid[game::JOINT_CHEST_UPPER]) {
+            return ent.joints[game::JOINT_CHEST_UPPER];
+        }
+        return ent.position + game::Vec3{0.0f, 0.0f, 52.0f};
+    }
+    if (kind == game::GrenadeKind::ArcStar) {
+        if (ent.hasSkeleton && ent.jointValid[game::JOINT_CHEST_MID]) {
+            return ent.joints[game::JOINT_CHEST_MID];
+        }
+        return ent.position + game::Vec3{0.0f, 0.0f, 36.0f};
+    }
+    return ent.position + game::Vec3{0.0f, 0.0f, 6.0f};
+}
+
+ImU32 skynadeThemeColor(game::GrenadeKind kind, uint8_t alpha = 255) {
+    switch (kind) {
+        case game::GrenadeKind::Frag:     return IM_COL32(255, 182, 58, alpha);  // 琥珀金
+        case game::GrenadeKind::ArcStar:  return IM_COL32(56, 218, 255, alpha);  // 电弧青
+        case game::GrenadeKind::Thermite: return IM_COL32(255, 96, 62, alpha);   // 铝热炽红
+        default:                          return IM_COL32(180, 220, 255, alpha);
+    }
+}
 } // namespace
 
 void EspRenderer::render(const game::WorldSnapshot* snap,
@@ -77,6 +113,48 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
                                  : IM_COL32(73, 198, 255, 255);
         dl->AddCircleFilled({hMin.x + 13.0f, hMin.y + 13.0f}, 3.5f, dotCol, 12);
         dl->AddText({hMin.x + 24.0f, hMin.y + 5.0f}, IM_COL32(236, 241, 250, 248), hud);
+
+        // 1b. 当前手持武器/投掷物动态弹道徽章
+        if (cfg.esp.showWeaponHud && snap && snap->local.valid && snap->local.weapon.valid) {
+            const auto& wb = snap->local.weapon;
+            char wepHud[160]{};
+            ImU32 wepAccent = IM_COL32(95, 185, 255, 255);
+            if (wb.isGrenade()) {
+                wepAccent = skynadeThemeColor(wb.grenadeKind, 255);
+                std::snprintf(
+                    wepHud, sizeof(wepHud),
+                    "%s  %s  |  初速 %.0f u/s  |  仰角偏置 +%.0f°  |  重力 %.2fx%s",
+                    cfg.aimbot.skynadePreferHighLob ? "高抛雷 SKY-NADE" : "直投雷 DIRECT",
+                    wb.displayName.c_str(),
+                    wb.projectileSpeed,
+                    wb.launchPitchOffset,
+                    wb.gravityScale,
+                    (wb.fuseTime > 0.1f) ? "  |  引信 3.5s" : ""
+                );
+            } else if (wb.isMelee) {
+                wepAccent = IM_COL32(150, 162, 180, 255);
+                std::snprintf(wepHud, sizeof(wepHud), "手持: %s (近战/空手)", wb.displayName.c_str());
+            } else if (wb.projectileSpeed > 100.0f) {
+                std::snprintf(
+                    wepHud, sizeof(wepHud),
+                    "弹道: %s  |  %s%.0f u/s  |  重力 %.2fx",
+                    wb.displayName.c_str(),
+                    cfg.aimbot.autoWeaponBallistics ? "实读 " : "手动 ",
+                    cfg.aimbot.autoWeaponBallistics ? wb.projectileSpeed : cfg.aimbot.projectileSpeed,
+                    wb.gravityScale
+                );
+            }
+
+            if (wepHud[0] != '\0') {
+                const float wBoxW = ImGui::CalcTextSize(wepHud).x + 30.0f;
+                const ImVec2 wMin{14.0f, 43.0f};
+                const ImVec2 wMax{14.0f + wBoxW, 66.0f};
+                dl->AddRectFilled(wMin, wMax, IM_COL32(14, 17, 25, 200), 6.0f);
+                dl->AddRect(wMin, wMax, (wepAccent & 0x00FFFFFFu) | 0x70000000u, 6.0f, 0, 1.0f);
+                dl->AddCircleFilled({wMin.x + 11.0f, wMin.y + 11.5f}, 3.0f, wepAccent, 10);
+                dl->AddText({wMin.x + 20.0f, wMin.y + 4.0f}, IM_COL32(236, 241, 250, 245), wepHud);
+            }
+        }
     }
 
     // ---- 2. 准星与 FOV 圆 ----
@@ -228,21 +306,24 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
                               {barX + 2.0f, boxY + boxH}, shCol);
         }
 
-        // 3.4 顶部/底部文本标注（队号、距离、模型名）
+        // 3.4 顶部/底部文本标注（队号、距离、倒地标识、模型名）
         float textY = boxY - 15.0f;
-        if (cfg.esp.showTeamInfo || cfg.esp.showDistance) {
-            char label[96]{};
+        if (cfg.esp.showTeamInfo || cfg.esp.showDistance || ent.isKnocked()) {
+            char label[112]{};
+            const char* knockTag = ent.isKnocked() ? " [倒地]" : "";
             if (cfg.esp.showTeamInfo && cfg.esp.showDistance) {
-                std::snprintf(label, sizeof(label), "%sT%d  %.0fm",
-                              ent.isDummy ? "[BOT] " : "", ent.team, distM);
+                std::snprintf(label, sizeof(label), "%sT%d  %.0fm%s",
+                              ent.isDummy ? "[BOT] " : "", ent.team, distM, knockTag);
             } else if (cfg.esp.showTeamInfo) {
-                std::snprintf(label, sizeof(label), "%sT%d",
-                              ent.isDummy ? "[BOT] " : "", ent.team);
+                std::snprintf(label, sizeof(label), "%sT%d%s",
+                              ent.isDummy ? "[BOT] " : "", ent.team, knockTag);
             } else {
-                std::snprintf(label, sizeof(label), "%.0fm", distM);
+                std::snprintf(label, sizeof(label), "%.0fm%s", distM, knockTag);
             }
+            ImU32 labelCol = ent.isKnocked() ? IM_COL32(255, 200, 90, 240)
+                                             : IM_COL32(245, 248, 255, 240);
             dl->AddText({boxX + 1.0f, textY + 1.0f}, IM_COL32(0, 0, 0, 210), label);
-            dl->AddText({boxX, textY}, IM_COL32(245, 248, 255, 240), label);
+            dl->AddText({boxX, textY}, labelCol, label);
         }
 
         if (cfg.esp.showModelName && !ent.modelName.empty()) {
@@ -252,6 +333,192 @@ void EspRenderer::render(const game::WorldSnapshot* snap,
 
         if (cfg.esp.showSnaplines && foot2D.visible) {
             dl->AddLine({cx, screenH}, {foot2D.x, foot2D.y}, mainCol, 1.0f);
+        }
+    }
+
+    // ---- 4. 枪械动态预判提前点指示器（针对准星附近最佳目标）----
+    if (cfg.esp.showPredictionPoint && cfg.aimbot.predictVelocity &&
+        snap->local.valid && !snap->local.weapon.isGrenade() && !snap->local.weapon.isMelee) {
+        const bool useLiveWep = cfg.aimbot.autoWeaponBallistics && snap->local.weapon.isFirearm();
+        const float activeSpeed = useLiveWep ? snap->local.weapon.projectileSpeed : cfg.aimbot.projectileSpeed;
+        const float activeGrav  = useLiveWep ? snap->local.weapon.effectiveGravity() : game::kDefaultSvGravity;
+        const float activePitchOff = useLiveWep ? snap->local.weapon.launchPitchOffset : 0.0f;
+
+        if (activeSpeed > 500.0f) {
+            const int jointSlot = mapBoneSettingToSlot(cfg.aimbot.targetBone);
+            const game::EntityState* bestEnt = nullptr;
+            game::Vec3 bestBone{};
+            float bestAng = (std::max)(cfg.aimbot.fovDegrees * 1.4f, 12.0f);
+
+            for (const auto& ent : snap->entities) {
+                if (!ent.isAlive() || ent.isLocal) continue;
+                if (cfg.aimbot.ignoreKnocked && ent.isKnocked()) continue;
+                if (!cfg.system.includeTeammates && ent.team == snap->local.team) continue;
+                float distM = game::unitsToMeters(ent.position.distanceTo(snap->local.position));
+                if (distM > cfg.aimbot.maxDistance) continue;
+
+                game::Vec3 bone = (ent.hasSkeleton && ent.jointValid[jointSlot])
+                                      ? ent.joints[jointSlot]
+                                      : (ent.position + game::Vec3{0.0f, 0.0f, 60.0f});
+                game::Vec2 b2d = game::worldToScreen(bone, viewMatrix, screenW, screenH);
+                if (!b2d.visible) continue;
+                float ang = game::screenAngleFromCrosshair(b2d, screenW, screenH);
+                if (ang < bestAng) {
+                    bestAng = ang;
+                    bestEnt = &ent;
+                    bestBone = bone;
+                }
+            }
+
+            if (bestEnt) {
+                auto sol = game::BallisticSolver::solveShot(
+                    snap->local.cameraOrigin, bestBone, bestEnt->velocity,
+                    activeSpeed, activeGrav, activePitchOff);
+                if (sol.valid) {
+                    game::Vec2 bone2D = game::worldToScreen(bestBone, viewMatrix, screenW, screenH);
+                    game::Vec2 pred2D = game::worldToScreen(sol.aimWorldPoint, viewMatrix, screenW, screenH);
+                    if (pred2D.visible &&
+                        (!bone2D.visible || std::hypot(pred2D.x - bone2D.x, pred2D.y - bone2D.y) > 1.8f)) {
+                        const ImU32 leadCol = IM_COL32(72, 232, 255, 225);
+                        if (bone2D.visible) {
+                            dl->AddLine({bone2D.x, bone2D.y}, {pred2D.x, pred2D.y},
+                                        IM_COL32(72, 232, 255, 130), 1.1f);
+                        }
+                        dl->AddCircle({pred2D.x, pred2D.y}, 4.5f, IM_COL32(0, 0, 0, 190), 16, 2.2f);
+                        dl->AddCircle({pred2D.x, pred2D.y}, 4.5f, leadCol, 16, 1.4f);
+                        dl->AddCircleFilled({pred2D.x, pred2D.y}, 1.8f, leadCol, 10);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 5. Sky-Nade 高抛雷抛物线、落点环与高抛准星圈渲染 ----
+    if (cfg.esp.showSkynadeArc && cfg.aimbot.skynadeEnabled &&
+        snap->local.valid && snap->local.weapon.isGrenade()) {
+        const auto& wb = snap->local.weapon;
+        const float maxGrenadeM = (std::min)(cfg.aimbot.maxDistance, 140.0f);
+
+        const game::EntityState* bestTarget = nullptr;
+        game::Vec3 bestImpact{};
+        float bestAng = 45.0f;
+
+        for (const auto& ent : snap->entities) {
+            if (!ent.isAlive() || ent.isLocal) continue;
+            if (cfg.aimbot.ignoreKnocked && ent.isKnocked()) continue;
+            if (!cfg.system.includeTeammates && ent.team == snap->local.team) continue;
+
+            float distM = game::unitsToMeters(ent.position.distanceTo(snap->local.position));
+            if (distM < 1.5f || distM > maxGrenadeM) continue;
+
+            game::Vec3 anchor = chooseGrenadeTargetAnchor(ent, wb.grenadeKind);
+            game::Vec2 ref2D = game::worldToScreen(anchor, viewMatrix, screenW, screenH);
+            if (!ref2D.visible) continue;
+
+            float ang = game::screenAngleFromCrosshair(ref2D, screenW, screenH);
+            if (ang < bestAng) {
+                bestAng = ang;
+                bestTarget = &ent;
+                bestImpact = anchor;
+            }
+        }
+
+        if (bestTarget) {
+            auto sol = game::SkynadeSolver::solve(
+                snap->local.cameraOrigin,
+                snap->local.velocity,
+                bestImpact,
+                bestTarget->velocity,
+                wb,
+                cfg.aimbot.skynadePreferHighLob
+            );
+
+            const ImU32 arcCol   = skynadeThemeColor(wb.grenadeKind, 235);
+            const ImU32 glowCol  = skynadeThemeColor(wb.grenadeKind, 75);
+
+            if (sol.outOfRange) {
+                game::Vec2 tgt2D = game::worldToScreen(bestImpact, viewMatrix, screenW, screenH);
+                if (tgt2D.visible) {
+                    char msg[80]{};
+                    float distM = game::unitsToMeters(snap->local.cameraOrigin.distanceTo(bestImpact));
+                    std::snprintf(msg, sizeof(msg), "超出投掷射程 (%.0fm / 最大 %.0fm)", distM, sol.maxRangeM);
+                    dl->AddText({tgt2D.x - 70.0f, tgt2D.y - 24.0f}, IM_COL32(255, 110, 95, 240), msg);
+                }
+            } else if (sol.valid) {
+                // 5.1 绘制 3D 抛物线弧（从第 2 段起避开贴脸近裁剪噪声）
+                auto arcPts = game::SkynadeSolver::sampleArc(sol, wb.effectiveGravity(), 32);
+                game::Vec2 prev2D{};
+                bool hasPrev = false;
+                for (size_t idx = 1; idx < arcPts.size(); ++idx) {
+                    game::Vec2 cur2D = game::worldToScreen(arcPts[idx], viewMatrix, screenW, screenH);
+                    if (hasPrev && cur2D.visible &&
+                        std::hypot(cur2D.x - prev2D.x, cur2D.y - prev2D.y) < screenW * 0.9f) {
+                        dl->AddLine({prev2D.x, prev2D.y}, {cur2D.x, cur2D.y}, glowCol, 5.0f);
+                        dl->AddLine({prev2D.x, prev2D.y}, {cur2D.x, cur2D.y}, arcCol, 2.0f);
+                    }
+                    prev2D = cur2D;
+                    hasPrev = cur2D.visible;
+                }
+
+                // 5.2 目标点 3D 爆炸半径贴地圈 + 准星落点十字
+                constexpr int kRingSegs = 18;
+                constexpr float kRingRadiusU = 85.0f; // ~2.1m 冲击核心提示圈
+                game::Vec2 ringPrev{};
+                bool ringPrevOk = false;
+                for (int s = 0; s <= kRingSegs; ++s) {
+                    float a = (6.2831853f * static_cast<float>(s)) / static_cast<float>(kRingSegs);
+                    game::Vec3 wp{
+                        sol.landingPos.x + std::cos(a) * kRingRadiusU,
+                        sol.landingPos.y + std::sin(a) * kRingRadiusU,
+                        sol.landingPos.z
+                    };
+                    game::Vec2 p2 = game::worldToScreen(wp, viewMatrix, screenW, screenH);
+                    if (ringPrevOk && p2.visible &&
+                        std::hypot(p2.x - ringPrev.x, p2.y - ringPrev.y) < screenW * 0.6f) {
+                        dl->AddLine({ringPrev.x, ringPrev.y}, {p2.x, p2.y}, arcCol, 1.8f);
+                    }
+                    ringPrev = p2;
+                    ringPrevOk = p2.visible;
+                }
+
+                // 5.3 高抛仰角准星圈 / 屏幕外仰角方向条
+                game::Vec2 aim2D = game::worldToScreen(sol.aimWorldPoint, viewMatrix, screenW, screenH);
+                const bool aimOnScreen = aim2D.visible &&
+                                         aim2D.x > 20.0f && aim2D.x < screenW - 20.0f &&
+                                         aim2D.y > 20.0f && aim2D.y < screenH - 20.0f;
+
+                char skyTag[96]{};
+                std::snprintf(
+                    skyTag, sizeof(skyTag),
+                    "%s %.1fs | 顶点 %.0fm%s",
+                    sol.highLob ? "高抛" : "直投",
+                    sol.flightTime,
+                    sol.apexHeightM,
+                    sol.exceedsFuse ? " [超引信]" : ""
+                );
+
+                if (aimOnScreen) {
+                    dl->AddLine({cx, cy}, {aim2D.x, aim2D.y}, skynadeThemeColor(wb.grenadeKind, 110), 1.2f);
+                    dl->AddCircle({aim2D.x, aim2D.y}, 13.0f, IM_COL32(0, 0, 0, 195), 24, 3.0f);
+                    dl->AddCircle({aim2D.x, aim2D.y}, 13.0f, arcCol, 24, 1.8f);
+                    dl->AddCircleFilled({aim2D.x, aim2D.y}, 3.0f, arcCol, 12);
+                    dl->AddText({aim2D.x + 17.0f, aim2D.y - 7.0f}, IM_COL32(0, 0, 0, 210), skyTag);
+                    dl->AddText({aim2D.x + 16.0f, aim2D.y - 8.0f}, arcCol, skyTag);
+                } else {
+                    const float pxPerDeg = (screenW > 1.0f) ? (screenW / 110.0f) : 16.0f;
+                    const float dYaw = game::shortestAngleDiffDeg(sol.viewYawDeg, snap->local.viewAngles.y);
+                    const float hintX = std::clamp(cx - dYaw * pxPerDeg, 150.0f, screenW - 150.0f);
+                    const float elevDeg = -sol.viewPitchDeg;
+                    char banner[128]{};
+                    std::snprintf(banner, sizeof(banner), "▲ 抬枪至高抛点 (仰角 %.1f° | %s)", elevDeg, skyTag);
+                    const float tw = ImGui::CalcTextSize(banner).x + 22.0f;
+                    const ImVec2 bMin{hintX - tw * 0.5f, 44.0f};
+                    const ImVec2 bMax{hintX + tw * 0.5f, 67.0f};
+                    dl->AddRectFilled(bMin, bMax, IM_COL32(14, 17, 25, 220), 6.0f);
+                    dl->AddRect(bMin, bMax, arcCol, 6.0f, 0, 1.2f);
+                    dl->AddText({bMin.x + 11.0f, bMin.y + 4.0f}, arcCol, banner);
+                }
+            }
         }
     }
 }

@@ -57,8 +57,11 @@ bool ConfigManager::loadFromFile(const std::string& path) {
         c.esp.showSnaplines     = e.value("showSnaplines", c.esp.showSnaplines);
         c.esp.showCrosshair     = e.value("showCrosshair", c.esp.showCrosshair);
         c.esp.showFovCircle     = e.value("showFovCircle", c.esp.showFovCircle);
-        c.esp.showHud           = e.value("showHud", c.esp.showHud);
-        c.esp.boxThickness      = e.value("boxThickness", c.esp.boxThickness);
+        c.esp.showHud             = e.value("showHud", c.esp.showHud);
+        c.esp.showWeaponHud       = e.value("showWeaponHud", c.esp.showWeaponHud);
+        c.esp.showPredictionPoint = e.value("showPredictionPoint", c.esp.showPredictionPoint);
+        c.esp.showSkynadeArc      = e.value("showSkynadeArc", c.esp.showSkynadeArc);
+        c.esp.boxThickness        = e.value("boxThickness", c.esp.boxThickness);
         c.esp.skeletonThickness = e.value("skeletonThickness", c.esp.skeletonThickness);
         readColor(e, "enemyColor", c.esp.enemyColor);
         readColor(e, "dummyColor", c.esp.dummyColor);
@@ -92,15 +95,20 @@ bool ConfigManager::loadFromFile(const std::string& path) {
         const auto& a = j["aimbot"];
         c.aimbot.enabled          = a.value("enabled", c.aimbot.enabled);
         c.aimbot.useHardwareMouse = a.value("useHardwareMouse", c.aimbot.useHardwareMouse);
-        c.aimbot.predictVelocity  = a.value("predictVelocity", c.aimbot.predictVelocity);
-        c.aimbot.projectileSpeed  = a.value("projectileSpeed", c.aimbot.projectileSpeed);
-        c.aimbot.fovDegrees       = a.value("fovDegrees", c.aimbot.fovDegrees);
-        c.aimbot.smooth           = a.value("smooth", c.aimbot.smooth);
-        c.aimbot.maxStepPx        = a.value("maxStepPx", c.aimbot.maxStepPx);
-        c.aimbot.targetBone       = a.value("targetBone", c.aimbot.targetBone);
-        c.aimbot.aimKey           = a.value("aimKey", c.aimbot.aimKey);
-        c.aimbot.ignoreKnocked    = a.value("ignoreKnocked", c.aimbot.ignoreKnocked);
-        c.aimbot.maxDistance      = a.value("maxDistance", c.aimbot.maxDistance);
+        c.aimbot.predictVelocity      = a.value("predictVelocity", c.aimbot.predictVelocity);
+        c.aimbot.autoWeaponBallistics = a.value("autoWeaponBallistics", c.aimbot.autoWeaponBallistics);
+        c.aimbot.projectileSpeed      = a.value("projectileSpeed", c.aimbot.projectileSpeed);
+        c.aimbot.fovDegrees           = a.value("fovDegrees", c.aimbot.fovDegrees);
+        c.aimbot.smooth               = a.value("smooth", c.aimbot.smooth);
+        c.aimbot.maxStepPx            = a.value("maxStepPx", c.aimbot.maxStepPx);
+        c.aimbot.targetBone           = a.value("targetBone", c.aimbot.targetBone);
+        c.aimbot.aimKey               = a.value("aimKey", c.aimbot.aimKey);
+        c.aimbot.ignoreKnocked        = a.value("ignoreKnocked", c.aimbot.ignoreKnocked);
+        c.aimbot.maxDistance          = a.value("maxDistance", c.aimbot.maxDistance);
+        c.aimbot.skynadeEnabled       = a.value("skynadeEnabled", c.aimbot.skynadeEnabled);
+        c.aimbot.skynadeAimAssist     = a.value("skynadeAimAssist", c.aimbot.skynadeAimAssist);
+        c.aimbot.skynadeAimKey        = a.value("skynadeAimKey", c.aimbot.skynadeAimKey);
+        c.aimbot.skynadePreferHighLob = a.value("skynadePreferHighLob", c.aimbot.skynadePreferHighLob);
     }
 
     if (j.contains("trigger") && j["trigger"].is_object()) {
@@ -126,11 +134,13 @@ bool ConfigManager::loadFromFile(const std::string& path) {
         c.system.unloadKey             = s.value("unloadKey", c.system.unloadKey);
     }
 
-    // 从 v1 (早期滞后矩阵默认开启 / 脚趾默认开启) 自动升级至 v2 零延迟与安全骨骼默认值
-    if (fileVer < 2) {
-        c.system.useSmoothedMatrix = false;
-        c.esp.includeFootLinks = false;
-        c.configVersion = 2;
+    // 从 v1/v2 自动平滑升级到 v3（补齐自动弹道预判与高抛雷默认配置）
+    if (fileVer < 3) {
+        if (fileVer < 2) {
+            c.system.useSmoothedMatrix = false;
+            c.esp.includeFootLinks = false;
+        }
+        c.configVersion = 3;
         update(c);
         saveToFile(path);
         return true;
@@ -163,6 +173,9 @@ bool ConfigManager::saveToFile(const std::string& path) const {
         {"showCrosshair", c.esp.showCrosshair},
         {"showFovCircle", c.esp.showFovCircle},
         {"showHud", c.esp.showHud},
+        {"showWeaponHud", c.esp.showWeaponHud},
+        {"showPredictionPoint", c.esp.showPredictionPoint},
+        {"showSkynadeArc", c.esp.showSkynadeArc},
         {"boxThickness", c.esp.boxThickness},
         {"skeletonThickness", c.esp.skeletonThickness},
         {"enemyColor", c.esp.enemyColor},
@@ -195,6 +208,7 @@ bool ConfigManager::saveToFile(const std::string& path) const {
         {"enabled", c.aimbot.enabled},
         {"useHardwareMouse", c.aimbot.useHardwareMouse},
         {"predictVelocity", c.aimbot.predictVelocity},
+        {"autoWeaponBallistics", c.aimbot.autoWeaponBallistics},
         {"projectileSpeed", c.aimbot.projectileSpeed},
         {"fovDegrees", c.aimbot.fovDegrees},
         {"smooth", c.aimbot.smooth},
@@ -202,7 +216,11 @@ bool ConfigManager::saveToFile(const std::string& path) const {
         {"targetBone", c.aimbot.targetBone},
         {"aimKey", c.aimbot.aimKey},
         {"ignoreKnocked", c.aimbot.ignoreKnocked},
-        {"maxDistance", c.aimbot.maxDistance}
+        {"maxDistance", c.aimbot.maxDistance},
+        {"skynadeEnabled", c.aimbot.skynadeEnabled},
+        {"skynadeAimAssist", c.aimbot.skynadeAimAssist},
+        {"skynadeAimKey", c.aimbot.skynadeAimKey},
+        {"skynadePreferHighLob", c.aimbot.skynadePreferHighLob}
     };
 
     j["trigger"] = {

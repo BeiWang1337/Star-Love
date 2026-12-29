@@ -147,7 +147,10 @@ int main() {
         star::features::Triggerbot triggerbot;
         while (running.load(std::memory_order_relaxed)) {
             auto cfg = cfgMgr.snapshot();
-            if (watcher.isAttached() && (cfg.aimbot.enabled || cfg.trigger.enabled)) {
+            if (watcher.isAttached() &&
+                (cfg.aimbot.enabled ||
+                 (cfg.aimbot.skynadeEnabled && cfg.aimbot.skynadeAimAssist) ||
+                 cfg.trigger.enabled)) {
                 scanner.refreshViewMatrixFast(watcher.baseAddress());
                 auto snap = snapStore.latest();
                 auto predMat = matrixEst.predictedMatrix();

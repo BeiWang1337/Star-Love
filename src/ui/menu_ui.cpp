@@ -257,6 +257,9 @@ void MenuUI::drawEspPage(config::AppConfig& cfg) {
         toggleSwitch("准星、FOV 圆与射线", "中心准星、自瞄FOV圈及可选底部连线", &cfg.esp.showCrosshair);
         cfg.esp.showFovCircle = cfg.esp.showCrosshair;
         toggleSwitch("底部射线 (Snapline)", "屏幕底部中点连向目标脚底", &cfg.esp.showSnaplines);
+        toggleSwitch("武器弹道 HUD 徽章", "展示实读手持武器弹速、重力倍率与手雷引信", &cfg.esp.showWeaponHud);
+        toggleSwitch("动态预判提前点", "显示枪械远距重力下坠与移动提前准星落点", &cfg.esp.showPredictionPoint);
+        toggleSwitch("高抛雷抛物线 (Sky-Nade)", "手持投掷物时实时描绘弧线、爆炸圈与高抛圈", &cfg.esp.showSkynadeArc);
     }
     endCard();
     ImGui::EndGroup();
@@ -307,6 +310,7 @@ void MenuUI::drawAimPage(config::AppConfig& cfg, Context& ctx) {
         accentSliderFloat("跟踪平滑系数", "数值越大跟枪越柔和自然", &cfg.aimbot.smooth, 1.5f, 20.0f, "%.1f");
         accentSliderFloat("单帧最大步进", "限制单次注入像素上限避免抽搐", &cfg.aimbot.maxStepPx, 4.0f, 60.0f, "%.0f px");
         accentSliderFloat("有效锁敌距离", "超出该距离不再主动拉枪", &cfg.aimbot.maxDistance, 20.0f, 400.0f, "%.0f m");
+        toggleSwitch("忽略倒地目标", "跳过 m_bleedoutState > 0 倒地玩家", &cfg.aimbot.ignoreKnocked);
     }
     endCard();
     ImGui::EndGroup();
@@ -314,10 +318,13 @@ void MenuUI::drawAimPage(config::AppConfig& cfg, Context& ctx) {
     ImGui::SameLine(0.0f, 14.0f);
 
     ImGui::BeginGroup();
-    if (beginCard("仿生拟人化动力学模型", "HUMANIZER", {colW, 0.0f})) {
-        toggleSwitch("启用目标速度预判", "结合距离与武器弹速提前补偿身位", &cfg.aimbot.predictVelocity);
+    if (beginCard("自动弹道预判与仿生模型", "BALLISTICS & HUMANIZER", {colW, 0.0f})) {
+        toggleSwitch("启用弹道动态预判", "结合距离、重力下坠与目标速度计算提前点", &cfg.aimbot.predictVelocity);
         if (cfg.aimbot.predictVelocity) {
-            accentSliderFloat("预估弹速", "用于计算飞行时间提前量 (units/s)", &cfg.aimbot.projectileSpeed, 10000.0f, 45000.0f, "%.0f");
+            toggleSwitch("自动读取武器弹道 (CWeaponX)", "直接从手持武器内存实时读取初速与重力倍率", &cfg.aimbot.autoWeaponBallistics);
+            if (!cfg.aimbot.autoWeaponBallistics) {
+                accentSliderFloat("手动武器弹速", "用于手动计算飞行时间 (units/s)", &cfg.aimbot.projectileSpeed, 5000.0f, 45000.0f, "%.0f");
+            }
         }
         toggleSwitch("启用仿生人类化", "模拟真实人手反应延迟、微颤与过冲收敛", &cfg.humanizer.enabled);
         if (cfg.humanizer.enabled) {
@@ -325,6 +332,18 @@ void MenuUI::drawAimPage(config::AppConfig& cfg, Context& ctx) {
             accentSliderFloat("生理微颤幅度", "手腕微小高频抖动振幅", &cfg.humanizer.tremorAmplitude, 0.0f, 2.0f, "%.2f px");
             accentSliderFloat("满意点偏置", "允许在靶点极小邻域自然收枪停顿", &cfg.humanizer.satisficingBias, 0.0f, 1.0f, "%.2f");
             accentSliderFloat("速度随机波动", "不同帧之间的推杆速率自然起伏", &cfg.humanizer.speedVariability, 0.0f, 0.30f, "%.2f");
+        }
+    }
+    endCard();
+    ImGui::Dummy({0.0f, 4.0f});
+    if (beginCard("高抛雷弹道引擎", "SKY-NADE", {colW, 0.0f})) {
+        toggleSwitch("启用 Sky-Nade 高抛计算", "对齐 0x01F7BCFA 俯仰偏移并自适应融丝被动", &cfg.aimbot.skynadeEnabled);
+        if (cfg.aimbot.skynadeEnabled) {
+            toggleSwitch("手持手雷自动抬枪辅助", "按住高抛热键时平滑拉枪至 Sky-Nade 仰角", &cfg.aimbot.skynadeAimAssist);
+            toggleSwitch("优先高抛陡角 (High-Lob)", "过掩体/铁盾从头顶空爆坠落；关闭则低抛直投", &cfg.aimbot.skynadePreferHighLob);
+            if (cfg.aimbot.skynadeAimAssist) {
+                keySelectorCombo("高抛辅助激活热键", cfg.aimbot.skynadeAimKey);
+            }
         }
     }
     endCard();

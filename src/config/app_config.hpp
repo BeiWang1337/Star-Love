@@ -25,6 +25,9 @@ struct EspConfig {
     bool  showCrosshair = true;
     bool  showFovCircle = true;
     bool  showHud = true;
+    bool  showWeaponHud = true;       ///< 显示当前手持武器弹速/重力遥测徽章
+    bool  showPredictionPoint = true; ///< 显示动态弹道预判提前点
+    bool  showSkynadeArc = true;      ///< 手持投掷物时绘制 Sky-Nade 抛物线与落点圈
     float boxThickness = 1.6f;
     float skeletonThickness = 1.4f;
     std::array<float, 4> enemyColor = {1.0f, 0.28f, 0.28f, 1.0f};
@@ -58,16 +61,23 @@ struct HumanizerConfig {
 /// 自瞄配置
 struct AimbotConfig {
     bool  enabled = false;
-    bool  useHardwareMouse = true; ///< 优先使用 Star-HV xHCI 硬件鼠标注入
+    bool  useHardwareMouse = true;     ///< 优先使用 Star-HV xHCI 硬件鼠标注入
     bool  predictVelocity = true;
-    float projectileSpeed = 28000.0f; ///< 弹速（Apex 单位/秒，默认约 R-301/通用步枪）
+    bool  autoWeaponBallistics = true; ///< 自动从 CWeaponX + 0x18F8 读取当前武器弹速与重力倍率
+    float projectileSpeed = 28000.0f;  ///< 手动/无武器兜底弹速 (Apex units/s)
     float fovDegrees = 8.0f;
-    float smooth = 5.5f;              ///< 越大越柔和
+    float smooth = 5.5f;               ///< 越大越柔和
     float maxStepPx = 28.0f;
-    int   targetBone = 0;             ///< 0=头(neckB), 1=颈(neckA), 2=上胸(spineC), 3=骨盆(hip)
-    int   aimKey = 0x02;              ///< 默认右键 (VK_RBUTTON) 或侧键 VK_XBUTTON2 (0x06)
+    int   targetBone = 0;              ///< 0=头(neckB), 1=颈(neckA), 2=上胸(spineC), 3=骨盆(hip)
+    int   aimKey = 0x02;               ///< 默认右键 (VK_RBUTTON)
     bool  ignoreKnocked = true;
     float maxDistance = 200.0f;
+
+    // 高抛雷 (Sky-Nade) 求解与瞄准辅助配置
+    bool  skynadeEnabled = true;
+    bool  skynadeAimAssist = true;
+    int   skynadeAimKey = 0x06;        ///< 默认鼠标侧键 X2 (VK_XBUTTON2)
+    bool  skynadePreferHighLob = true; ///< 优先高抛陡角空爆/越障抛投
 };
 
 /// 骨骼射线自动扳机配置
@@ -95,7 +105,7 @@ struct SystemConfig {
 
 /// 全局聚合配置
 struct AppConfig {
-    int             configVersion = 2; ///< v2: 默认关闭滞后矩阵平滑与未计算脚趾连线
+    int             configVersion = 3; ///< v3: 自动武器弹道库与 Sky-Nade 高抛雷支持
     EspConfig       esp;
     RadarConfig     radar;
     HumanizerConfig humanizer;

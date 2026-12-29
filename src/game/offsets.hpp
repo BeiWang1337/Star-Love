@@ -18,6 +18,7 @@ struct OffsetTable {
     uint64_t viewRender  = 0x5269e40;  ///< CViewRender 全局指针
     uint64_t viewMatrix  = 0x11a390;   ///< CViewRender 内部矩阵指针偏移
     uint64_t levelName   = 0x3f02f82;  ///< 地图名 ASCII 缓冲
+    uint64_t svGravityPtr = 0x3ee72f8; ///< sv_gravity ConVar 全局指针 RVA (+0x58 -> float)
 
     // ---- 实体列表扫描参数 ----
     uint32_t entitySlots  = 0x4000;
@@ -35,8 +36,27 @@ struct OffsetTable {
     uint64_t entLifeState       = 0x698;  ///< m_lifeState (uint8, 0=存活)
     uint64_t entBoneMaxComputed = 0xde0;  ///< 骨骼实时计算上限索引 (uint16_t, 见 GetBoneOrMatrix)
     uint64_t entBoneObj         = 0xde8;  ///< 骨骼对象指针（*boneObj -> BoneMatrix3x4[]）
-    uint64_t entCStudioHdr    = 0xfd0;  ///< CStudioHdr 指针（*(cstudio + 0x08) -> studiohdr_t*）
-    uint64_t cstudioShdrOff   = 0x08;   ///< CStudioHdr -> studiohdr_t*
+    uint64_t entCStudioHdr      = 0xfd0;  ///< CStudioHdr 指针（*(cstudio + 0x08) -> studiohdr_t*）
+    uint64_t cstudioShdrOff     = 0x08;   ///< CStudioHdr -> studiohdr_t*
+    uint64_t entBleedoutState   = 0x27a8; ///< m_bleedoutState (int32, 0=正常, >0=倒地)
+
+    // ---- 本地玩家武器与视角偏移 ----
+    uint64_t playerLatestWeapons    = 0x19c4; ///< m_latestPrimaryWeapons (CHandle[2], [0]=当前激活武器)
+    uint64_t playerSelectedOffhands = 0x19d6; ///< m_selectedOffhands (uint8[3])
+    uint64_t playerCameraOrigin     = 0x1f78; ///< camera_origin (Vec3)
+    uint64_t playerViewAngles       = 0x1f84; ///< view_angles (Vec3: pitch, yaw, roll)
+
+    // ---- CWeaponX 内嵌 WeaponSettings 副本偏移 (实地址 = CWeaponX + weaponSettingsBase + field) ----
+    uint64_t weaponSettingsBase        = 0x18f8; ///< CWeaponX 内嵌 WeaponSettings 结构体基址
+    uint64_t weaponSettingMenuIcon     = 0x0ab0; ///< menu_icon (const char*, CWeaponX+0x23a8)
+    uint64_t weaponSettingInheritOwner = 0x0dbc; ///< projectile_inherit_owner_velocity_scale (+0x26b4)
+    uint64_t weaponSettingInheritBase  = 0x0dc0; ///< projectile_inherit_base_velocity_scale (+0x26b8)
+    uint64_t weaponSettingLaunchSpeed  = 0x0dc8; ///< projectile_launch_speed (+0x26c0)
+    uint64_t weaponSettingPitchOffset  = 0x0dcc; ///< projectile_launch_pitch_offset (+0x26c4)
+    uint64_t weaponSettingGravityScale = 0x0dd0; ///< projectile_gravity_scale (+0x26c8)
+    uint64_t weaponSettingIsMelee      = 0x0faa; ///< is_melee_weapon (uint8, +0x28a2)
+    uint64_t weaponSettingGrenadeOff   = 0x1054; ///< grenade_view_launch_offset (Vec3, +0x294c)
+    uint64_t weaponSettingFuseTime     = 0x1060; ///< grenade_fuse_time (float, +0x2958)
 };
 
 /// 线程安全的全局偏移管理仓库

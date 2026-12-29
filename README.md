@@ -12,14 +12,14 @@
 |---|---|---|
 | `sdk/` | Star-HV SDK (`ABI v19`) | `api.h`、`star_vmmcall.asm`（支持 `/guard:cf` CFG）、`verify_abi.c` |
 | `src/core/` | 虚拟化通信核心 | `HvSession`（SEH 探测）、`Cr3Resolver`（Shadow CR3 解析/热切换）、`MemoryAccessor`（512 项批读/指针链）、`ProcessWatcher`（PE 解析/存活检测） |
-| `src/game/` | 游戏模型与时序状态 | `OffsetStore`（JSON 热加载偏移表）、`StudioHdrCache`（动态骨骼/Hitbox 解析）、`MatrixEstimator`（外推与高斯平滑）、`EntityScanner`、`WorldSnapshot` |
+| `src/game/` | 游戏模型与时序状态 | `OffsetStore`（JSON 热加载偏移表）、`BallisticSolver` / `SkynadeSolver`（动态弹道与高抛雷解算）、`StudioHdrCache`（动态骨骼/Hitbox 解析）、`MatrixEstimator`（外推与高斯平滑）、`EntityScanner`、`WorldSnapshot` |
 | `src/dumper/` | 自动化逆向工具链 | `PatternScanner`（特征码与 RIP 解码）、`OffsetDumper`（`.text` + `.data` + `.rdata` 投票提取）、`PeDumper`（PE 平铺转储） |
 | `src/input/` | 物理层输入与热键 | `StarMouse`（xHCI Shadow Ring HID 注入与代次自愈）、`HotkeyManager` |
 | `src/features/` | 功能层 | `EspRenderer`、2D `RadarRenderer`、`AimCurves`、`Humanizer`、`Aimbot`、`Triggerbot` |
 | `src/ui/` | 图形界面与覆盖层 | `OverlayWindow`（DX11 + DWM 透明窗体与鼠标穿透切换）、`MenuUI`（6 页签面板）、`theme`（深色主题与微软雅黑中文字体） |
 | `src/config/` | 配置管理 | `ConfigManager`（`nlohmann/json` 持久化 `config.json`） |
 | `tools/` | 独立命令行工具 | `dumper_cli.cpp` -> `StarDumper.exe` |
-| `docs/` | 分功能原理教程 | 8 篇独立 `.md` 文档，逐模块记录逆向过程与实现细节 |
+| `docs/` | 分功能原理教程 | 9 篇独立 `.md` 文档，逐模块记录逆向过程与实现细节 |
 
 ---
 
@@ -78,3 +78,4 @@ build.bat
 6. [05 - 批读实体扫描管线与 ViewMatrix 时序滤波器](docs/05_SCANNER_AND_ESTIMATOR.md)
 7. [06 - DirectX 11 + DWM + Dear ImGui 透明覆盖层、ESP 与 2D 雷达](docs/06_ESP_RADAR_AND_IMGUI.md)
 8. [07 - 拟人化自瞄、骨骼射线扳机与 xHCI 物理鼠注入](docs/07_AIMBOT_HUMANIZER_XHCI.md)
+9. [08 - 动态武器弹道预判与高抛雷 (Sky-Nade) 引擎](docs/08_BALLISTICS_AND_SKYNADE.md)

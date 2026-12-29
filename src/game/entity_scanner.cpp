@@ -14,10 +14,152 @@ EntityScanner::EntityScanner(core::MemoryAccessor& mem,
 void EntityScanner::reset() {
     roster_.clear();
     cachedMatrixPtr_.store(0, std::memory_order_release);
+    cachedSvGravity_ = kDefaultSvGravity;
+    cachedWepPtr_ = 0;
+    cachedMenuIconPtr_ = 0;
+    cachedWepModelPtr_ = 0;
+    cachedMenuIcon_.clear();
+    cachedWepModel_.clear();
     lastLevelName_.clear();
     lastRosterRebuild_ = {};
     matrixEst_.reset();
     studioCache_.clear();
+}
+
+void EntityScanner::readLocalState(uint64_t gameBase,
+                                   uint64_t localEnt,
+                                   const OffsetTable& off,
+                                   LocalPlayerState& outLocal) {
+    uint64_t localVt = 0;
+    uint64_t localOriginPtr = 0;
+    uint32_t activeWepHandle = 0xFFFFFFFFu;
+    Vec3 camOrg{};
+    Vec3 viewAng{};
+
+    // 周期刷新 sv_gravity ConVar（默认 750.0f）
+    uint64_t svGravCvarPtr = 0;
+    const bool checkGravity = (sequence_ % 120ULL) == 1ULL;
+
+    std::vector<StarBatchReadItem> items;
+    items.reserve(10);
+    auto push = [&](uint64_t addr, void* dst, uint32_t len) {
+        if (!core::isValidUserPtr(addr, len)) return;
+        StarBatchReadItem it{};
+        it.address = addr;
+        it.buffer = reinterpret_cast<uint64_t>(dst);
+        it.length = len;
+        items.push_back(it);
+    };
+
+    push(localEnt, &localVt, 8);
+    push(localEnt + off.entOriginPtr, &localOriginPtr, 8);
+    push(localEnt + off.entHealth, &outLocal.health, 4);
+    push(localEnt + off.entShieldHealth, &outLocal.shield, 4);
+    push(localEnt + off.entShieldMax, &outLocal.shieldMax, 4);
+    push(localEnt + off.entTeam, &outLocal.team, 4);
+    push(localEnt + off.entVecVelocity, &outLocal.velocity, sizeof(Vec3));
+    if (off.playerCameraOrigin != 0) push(localEnt + off.playerCameraOrigin, &camOrg, sizeof(Vec3));
+    if (off.playerViewAngles != 0) push(localEnt + off.playerViewAngles, &viewAng, sizeof(Vec3));
+    if (off.playerLatestWeapons != 0) push(localEnt + off.playerLatestWeapons, &activeWepHandle, 4);
+    if (checkGravity && off.svGravityPtr != 0) push(gameBase + off.svGravityPtr, &svGravCvarPtr, 8);
+    mem_.readBatch(items);
+
+    if (checkGravity && core::isValidUserPtr(svGravCvarPtr, 0x80)) {
+        float gVal = 0.0f;
+        if (mem_.read(svGravCvarPtr + 0x58, gVal) && gVal > 100.0f && gVal < 3000.0f) {
+            cachedSvGravity_ = gVal;
+        }
+    }
+
+    bool localOriginOk = false;
+    if (core::isValidUserPtr(localOriginPtr, 12)) {
+        localOriginOk = mem_.read(localOriginPtr, outLocal.position);
+    }
+    const bool localPosNonZero =
+        std::fabs(outLocal.position.x) > 1e-3f ||
+        std::fabs(outLocal.position.y) > 1e-3f ||
+        std::fabs(outLocal.position.z) > 1e-3f;
+    outLocal.ptr = localEnt;
+    outLocal.vtable = localVt;
+    if (!outLocal.velocity.isFinite()) outLocal.velocity = Vec3{};
+    outLocal.valid = localOriginOk && outLocal.position.isFinite() &&
+                     localPosNonZero && outLocal.team > 0;
+
+    if (camOrg.isFinite() &&
+        (std::fabs(camOrg.x) > 1e-2f || std::fabs(camOrg.y) > 1e-2f || std::fabs(camOrg.z) > 1e-2f)) {
+        outLocal.cameraOrigin = camOrg;
+    } else if (outLocal.valid) {
+        outLocal.cameraOrigin = outLocal.position + Vec3{0.0f, 0.0f, 64.0f};
+    }
+    if (viewAng.isFinite()) {
+        outLocal.viewAngles = viewAng;
+    }
+
+    // 读取当前手持武器 / 投掷物 (m_latestPrimaryWeapons[0] -> CWeaponX)
+    const uint32_t wepSlot = activeWepHandle & 0xFFFFu;
+    if (activeWepHandle == 0xFFFFFFFFu || wepSlot >= off.entitySlots || off.weaponSettingsBase == 0) {
+        return;
+    }
+
+    uint64_t wepPtr = 0;
+    if (!mem_.read(gameBase + off.entityList + static_cast<uint64_t>(wepSlot) * off.entityStride, wepPtr) ||
+        !core::isValidUserPtr(wepPtr, 0x3000)) {
+        return;
+    }
+
+    const uint64_t wsBase = wepPtr + off.weaponSettingsBase;
+    uint64_t wepModelPtr = 0;
+    uint64_t menuIconPtr = 0;
+    float inhOwner = 0.0f, inhBase = 0.0f, spd = 0.0f, pitchOff = 0.0f, gravScale = 1.0f, fuse = 0.0f;
+    uint8_t isMelee = 0;
+    Vec3 viewOff{};
+
+    items.clear();
+    items.reserve(10);
+    push(wepPtr + off.entModelNamePtr, &wepModelPtr, 8);
+    push(wsBase + off.weaponSettingMenuIcon, &menuIconPtr, 8);
+    push(wsBase + off.weaponSettingInheritOwner, &inhOwner, 4);
+    push(wsBase + off.weaponSettingInheritBase, &inhBase, 4);
+    push(wsBase + off.weaponSettingLaunchSpeed, &spd, 4);
+    push(wsBase + off.weaponSettingPitchOffset, &pitchOff, 4);
+    push(wsBase + off.weaponSettingGravityScale, &gravScale, 4);
+    push(wsBase + off.weaponSettingIsMelee, &isMelee, 1);
+    push(wsBase + off.weaponSettingGrenadeOff, &viewOff, sizeof(Vec3));
+    push(wsBase + off.weaponSettingFuseTime, &fuse, 4);
+    mem_.readBatch(items);
+
+    if (wepPtr != cachedWepPtr_ || menuIconPtr != cachedMenuIconPtr_ || wepModelPtr != cachedWepModelPtr_) {
+        cachedWepPtr_ = wepPtr;
+        cachedMenuIconPtr_ = menuIconPtr;
+        cachedWepModelPtr_ = wepModelPtr;
+
+        char iconBuf[128] = {};
+        char mdlBuf[160] = {};
+        items.clear();
+        if (core::isValidUserPtr(menuIconPtr, 4)) push(menuIconPtr, iconBuf, sizeof(iconBuf) - 1);
+        if (core::isValidUserPtr(wepModelPtr, 4)) push(wepModelPtr, mdlBuf, sizeof(mdlBuf) - 1);
+        if (!items.empty()) mem_.readBatch(items);
+        iconBuf[sizeof(iconBuf) - 1] = '\0';
+        mdlBuf[sizeof(mdlBuf) - 1] = '\0';
+        cachedMenuIcon_ = iconBuf;
+        cachedWepModel_ = mdlBuf;
+    }
+
+    auto& wb = outLocal.weapon;
+    wb.valid             = true;
+    wb.weaponPtr         = wepPtr;
+    wb.svGravity         = cachedSvGravity_;
+    wb.projectileSpeed   = (std::isfinite(spd) && spd >= 0.0f && spd < 200000.0f) ? spd : 0.0f;
+    wb.launchPitchOffset = (std::isfinite(pitchOff) && std::fabs(pitchOff) < 89.0f) ? pitchOff : 0.0f;
+    wb.gravityScale      = (std::isfinite(gravScale) && gravScale >= 0.0f && gravScale < 20.0f) ? gravScale : 1.0f;
+    wb.inheritOwnerVel   = (std::isfinite(inhOwner) && inhOwner >= 0.0f && inhOwner < 10.0f) ? inhOwner : 0.0f;
+    wb.inheritBaseVel    = (std::isfinite(inhBase) && inhBase >= 0.0f && inhBase < 10.0f) ? inhBase : 0.0f;
+    wb.fuseTime          = (std::isfinite(fuse) && fuse >= 0.0f && fuse < 30.0f) ? fuse : 0.0f;
+    wb.viewLaunchOffset  = viewOff.isFinite() ? viewOff : Vec3{};
+    wb.isMelee           = (isMelee != 0);
+    wb.menuIcon          = cachedMenuIcon_;
+    wb.grenadeKind       = classifyGrenade(wb.menuIcon, cachedWepModel_);
+    wb.displayName       = formatWeaponDisplayName(wb.menuIcon, cachedWepModel_, wb.grenadeKind);
 }
 
 bool EntityScanner::readViewMatrix(uint64_t gameBase, const OffsetTable& off, Matrix4x4& outMat) {
@@ -250,27 +392,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         return snap;
     }
 
-    // 读取本地玩家状态
-    uint64_t localVt = 0, localOriginPtr = 0;
-    mem_.read(localEnt, localVt);
-    mem_.read(localEnt + off.entOriginPtr, localOriginPtr);
-    mem_.read(localEnt + off.entHealth, snap->local.health);
-    mem_.read(localEnt + off.entShieldHealth, snap->local.shield);
-    mem_.read(localEnt + off.entShieldMax, snap->local.shieldMax);
-    mem_.read(localEnt + off.entTeam, snap->local.team);
-    mem_.read(localEnt + off.entVecVelocity, snap->local.velocity);
-    bool localOriginOk = false;
-    if (core::isValidUserPtr(localOriginPtr, 12)) {
-        localOriginOk = mem_.read(localOriginPtr, snap->local.position);
-    }
-    const bool localPosNonZero =
-        std::fabs(snap->local.position.x) > 1e-3f ||
-        std::fabs(snap->local.position.y) > 1e-3f ||
-        std::fabs(snap->local.position.z) > 1e-3f;
-    snap->local.ptr = localEnt;
-    snap->local.vtable = localVt;
-    snap->local.valid = localOriginOk && snap->local.position.isFinite() &&
-                        localPosNonZero && snap->local.team > 0;
+    // 读取本地玩家状态、相机视角与当前武器弹道参数
+    readLocalState(gameBase, localEnt, off, snap->local);
+    const uint64_t localVt = snap->local.vtable;
 
     if (!snap->inGame) {
         snap->scanMs = std::chrono::duration<double, std::milli>(
@@ -298,6 +422,7 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         int32_t  shield = 0;
         int32_t  shieldMax = 0;
         int32_t  team = 0;
+        int32_t  bleedoutState = 0;
         uint8_t  lifeState = 0;
         uint16_t maxComputedBone = 0;
         Vec3     velocity{};
@@ -310,7 +435,7 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
     star_touch_writable(live.data(), live.size() * sizeof(LiveFields));
 
     std::vector<StarBatchReadItem> items;
-    items.reserve(roster_.size() * 11);
+    items.reserve(roster_.size() * 12);
     for (size_t i = 0; i < roster_.size(); ++i) {
         const auto& r = roster_[i];
         auto push = [&](uint64_t addr, void* dst, uint32_t len) {
@@ -326,6 +451,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
         push(r.ent + off.entShieldMax,    &live[i].shieldMax,   4);
         push(r.ent + off.entTeam,         &live[i].team,        4);
         push(r.ent + off.entLifeState,    &live[i].lifeState,   1);
+        if (off.entBleedoutState != 0 && !r.isDummy) {
+            push(r.ent + off.entBleedoutState, &live[i].bleedoutState, 4);
+        }
         if (off.entBoneMaxComputed != 0) {
             push(r.ent + off.entBoneMaxComputed, &live[i].maxComputedBone, sizeof(uint16_t));
         }
@@ -408,6 +536,9 @@ std::shared_ptr<const WorldSnapshot> EntityScanner::scanTick(uint64_t gameBase,
             es.shieldMax = lf.shieldMax;
             es.team = lf.team;
             es.lifeState = lf.lifeState;
+            es.bleedoutState = (!r.isDummy && lf.bleedoutState > 0 && lf.bleedoutState < 16)
+                                   ? lf.bleedoutState
+                                   : 0;
             es.signifier = r.signifier;
             es.modelName = r.modelName;
             es.boneMap = jb.map;

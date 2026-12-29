@@ -67,6 +67,7 @@ private:
                        bool includeDummies);
 
     bool readViewMatrix(uint64_t gameBase, const OffsetTable& off, Matrix4x4& outMat);
+    void readLocalState(uint64_t gameBase, uint64_t localEnt, const OffsetTable& off, LocalPlayerState& outLocal);
 
     core::MemoryAccessor& mem_;
     StudioHdrCache& studioCache_;
@@ -74,6 +75,12 @@ private:
 
     uint64_t sequence_ = 0;
     std::atomic<uint64_t> cachedMatrixPtr_{0};
+    float cachedSvGravity_ = kDefaultSvGravity;
+    uint64_t cachedWepPtr_ = 0;
+    uint64_t cachedMenuIconPtr_ = 0;
+    uint64_t cachedWepModelPtr_ = 0;
+    std::string cachedMenuIcon_;
+    std::string cachedWepModel_;
     size_t lastNonNullSlots_ = 0;
     std::string lastLevelName_;
     std::chrono::steady_clock::time_point lastRosterRebuild_{};

@@ -63,6 +63,7 @@ bool OffsetStore::loadFromJson(const std::string& path) {
     next.viewRender       = parseHexOrDec(j, "viewRender", next.viewRender);
     next.viewMatrix       = parseHexOrDec(j, "viewMatrix", next.viewMatrix);
     next.levelName        = parseHexOrDec(j, "levelName", next.levelName);
+    next.svGravityPtr     = parseHexOrDec(j, "svGravityPtr", next.svGravityPtr);
     next.entitySlots      = static_cast<uint32_t>(parseHexOrDec(j, "entitySlots", next.entitySlots));
     next.entityStride     = static_cast<uint32_t>(parseHexOrDec(j, "entityStride", next.entityStride));
     next.entModelNamePtr  = parseHexOrDec(j, "entModelNamePtr", next.entModelNamePtr);
@@ -78,6 +79,23 @@ bool OffsetStore::loadFromJson(const std::string& path) {
     next.entBoneObj         = parseHexOrDec(j, "entBoneObj", next.entBoneObj);
     next.entCStudioHdr    = parseHexOrDec(j, "entCStudioHdr", next.entCStudioHdr);
     next.cstudioShdrOff   = parseHexOrDec(j, "cstudioShdrOff", next.cstudioShdrOff);
+    next.entBleedoutState = parseHexOrDec(j, "entBleedoutState", next.entBleedoutState);
+
+    next.playerLatestWeapons       = parseHexOrDec(j, "playerLatestWeapons", next.playerLatestWeapons);
+    next.playerSelectedOffhands    = parseHexOrDec(j, "playerSelectedOffhands", next.playerSelectedOffhands);
+    next.playerCameraOrigin        = parseHexOrDec(j, "playerCameraOrigin", next.playerCameraOrigin);
+    next.playerViewAngles          = parseHexOrDec(j, "playerViewAngles", next.playerViewAngles);
+
+    next.weaponSettingsBase        = parseHexOrDec(j, "weaponSettingsBase", next.weaponSettingsBase);
+    next.weaponSettingMenuIcon     = parseHexOrDec(j, "weaponSettingMenuIcon", next.weaponSettingMenuIcon);
+    next.weaponSettingInheritOwner = parseHexOrDec(j, "weaponSettingInheritOwner", next.weaponSettingInheritOwner);
+    next.weaponSettingInheritBase  = parseHexOrDec(j, "weaponSettingInheritBase", next.weaponSettingInheritBase);
+    next.weaponSettingLaunchSpeed  = parseHexOrDec(j, "weaponSettingLaunchSpeed", next.weaponSettingLaunchSpeed);
+    next.weaponSettingPitchOffset  = parseHexOrDec(j, "weaponSettingPitchOffset", next.weaponSettingPitchOffset);
+    next.weaponSettingGravityScale = parseHexOrDec(j, "weaponSettingGravityScale", next.weaponSettingGravityScale);
+    next.weaponSettingIsMelee      = parseHexOrDec(j, "weaponSettingIsMelee", next.weaponSettingIsMelee);
+    next.weaponSettingGrenadeOff   = parseHexOrDec(j, "weaponSettingGrenadeOff", next.weaponSettingGrenadeOff);
+    next.weaponSettingFuseTime     = parseHexOrDec(j, "weaponSettingFuseTime", next.weaponSettingFuseTime);
 
     set(next);
     return true;
@@ -91,6 +109,7 @@ bool OffsetStore::saveToJson(const std::string& path) const {
     j["viewRender"]       = toHexStr(t.viewRender);
     j["viewMatrix"]       = toHexStr(t.viewMatrix);
     j["levelName"]        = toHexStr(t.levelName);
+    j["svGravityPtr"]     = toHexStr(t.svGravityPtr);
     j["entitySlots"]      = toHexStr(t.entitySlots);
     j["entityStride"]     = toHexStr(t.entityStride);
     j["entModelNamePtr"]  = toHexStr(t.entModelNamePtr);
@@ -106,6 +125,23 @@ bool OffsetStore::saveToJson(const std::string& path) const {
     j["entBoneObj"]         = toHexStr(t.entBoneObj);
     j["entCStudioHdr"]    = toHexStr(t.entCStudioHdr);
     j["cstudioShdrOff"]   = toHexStr(t.cstudioShdrOff);
+    j["entBleedoutState"] = toHexStr(t.entBleedoutState);
+
+    j["playerLatestWeapons"]       = toHexStr(t.playerLatestWeapons);
+    j["playerSelectedOffhands"]    = toHexStr(t.playerSelectedOffhands);
+    j["playerCameraOrigin"]        = toHexStr(t.playerCameraOrigin);
+    j["playerViewAngles"]          = toHexStr(t.playerViewAngles);
+
+    j["weaponSettingsBase"]        = toHexStr(t.weaponSettingsBase);
+    j["weaponSettingMenuIcon"]     = toHexStr(t.weaponSettingMenuIcon);
+    j["weaponSettingInheritOwner"] = toHexStr(t.weaponSettingInheritOwner);
+    j["weaponSettingInheritBase"]  = toHexStr(t.weaponSettingInheritBase);
+    j["weaponSettingLaunchSpeed"]  = toHexStr(t.weaponSettingLaunchSpeed);
+    j["weaponSettingPitchOffset"]  = toHexStr(t.weaponSettingPitchOffset);
+    j["weaponSettingGravityScale"] = toHexStr(t.weaponSettingGravityScale);
+    j["weaponSettingIsMelee"]      = toHexStr(t.weaponSettingIsMelee);
+    j["weaponSettingGrenadeOff"]   = toHexStr(t.weaponSettingGrenadeOff);
+    j["weaponSettingFuseTime"]     = toHexStr(t.weaponSettingFuseTime);
 
     std::ofstream ofs(path);
     if (!ofs.is_open()) return false;

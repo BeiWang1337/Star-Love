@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/ballistics.hpp"
 #include "game/math_types.hpp"
 #include <array>
 #include <cstdint>
@@ -97,7 +98,8 @@ struct EntityState {
     int      shield = 0;
     int      shieldMax = 0;
     int      team = 0;
-    int      lifeState = 0;   ///< 0=存活, !=0=死亡
+    int      lifeState = 0;     ///< 0=存活, !=0=死亡
+    int      bleedoutState = 0; ///< m_bleedoutState: 0=正常, >0=倒地
 
     std::string signifier;    ///< "player" / "npc_dummie"
     std::string modelName;    ///< .rmdl 资源路径
@@ -107,6 +109,7 @@ struct EntityState {
     std::array<Vec3, kJointCount> joints{};
     std::array<uint8_t, kJointCount> jointValid{}; ///< 每关节有效性掩码（过滤 LOD 截断/零值/错位骨骼）
 
+    bool isKnocked() const { return !isDummy && bleedoutState > 0 && bleedoutState < 16; }
     bool isAlive() const { return valid && lifeState == 0 && health > 0; }
 };
 
@@ -117,10 +120,13 @@ struct LocalPlayerState {
     uint64_t vtable = 0;
     Vec3     position{};
     Vec3     velocity{};
+    Vec3     cameraOrigin{};  ///< 镜头与弹道发射基准原点 (camera_origin)
+    Vec3     viewAngles{};    ///< 当前本地视角 (pitch, yaw, roll)
     int      health = 0;
     int      shield = 0;
     int      shieldMax = 0;
     int      team = 0;
+    WeaponBallistics weapon{};///< 当前手持武器或投掷物实时弹道参数
 };
 
 } // namespace star::game

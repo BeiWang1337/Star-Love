@@ -41,6 +41,21 @@ bool findNetVarOffset(const std::vector<uint8_t>& text,
                 return true;
             }
         }
+        // 1b) DataMap typedescription_t 布局: +0x04 为 uint32 offset (即 8B对齐strPtr - 0x24), +0x28 为字段名指针
+        for (size_t k = 0x28; k + 16 <= dataTail.size(); k += 8) {
+            uint64_t ptr = 0;
+            std::memcpy(&ptr, dataTail.data() + k, 8);
+            if (ptr != strVa) continue;
+            uint64_t afterPtr = 0;
+            uint32_t dmOff = 0;
+            std::memcpy(&afterPtr, dataTail.data() + k + 8, 8);
+            std::memcpy(&dmOff, dataTail.data() + k - 0x24, 4);
+            if (afterPtr == 0 && dmOff >= 0x10 && dmOff < 0x8000) {
+                outOffset = dmOff;
+                outSource = ".data DataMap 描述符";
+                return true;
+            }
+        }
     }
 
     // 2) 回退扫描 .text 初始化函数：对每个指向 propName 的 LEA 块按单条属性边界截取并投票
@@ -245,8 +260,11 @@ OffsetDumpReport OffsetDumper::run(core::MemoryAccessor& mem,
         {"ENT_SHIELD_MAX",      "m_shieldHealthMax", &report.table.entShieldMax},
         {"ENT_HEALTH",          "m_iHealth",         &report.table.entHealth},
         {"ENT_TEAM",            "m_iTeamNum",        &report.table.entTeam},
-        {"ENT_SIGNIFIER_PTR",   "m_iSignifierName",  &report.table.entSignifierPtr},
-        {"ENT_LIFESTATE",       "m_lifeState",       &report.table.entLifeState}
+        {"ENT_SIGNIFIER_PTR",        "m_iSignifierName",       &report.table.entSignifierPtr},
+        {"ENT_LIFESTATE",            "m_lifeState",            &report.table.entLifeState},
+        {"ENT_BLEEDOUT_STATE",       "m_bleedoutState",        &report.table.entBleedoutState},
+        {"PLAYER_LATEST_WEAPONS",    "m_latestPrimaryWeapons", &report.table.playerLatestWeapons},
+        {"PLAYER_SELECTED_OFFHANDS", "m_selectedOffhands",     &report.table.playerSelectedOffhands}
     };
 
     if (!rdataBytes.empty()) {
@@ -263,6 +281,118 @@ OffsetDumpReport OffsetDumper::run(core::MemoryAccessor& mem,
                 report.entries.push_back({nv.label, *nv.dst, false, "沿用当前值"});
             }
         }
+    }
+
+    // ---- 2b. CWeaponX WeaponSettings 基址与描述符表提取 ----
+    {
+        auto wsHits = PatternScanner::findAllInBuffer(
+            textBytes, "48 8D 82 ? ? ? ? 0F B7 92 ? ? ? ? 48 89 44 24 20 E8");
+        bool foundWsBase = false;
+        for (size_t off : wsHits) {
+            if (off + 7 > textBytes.size()) continue;
+            uint32_t disp = 0;
+            std::memcpy(&disp, textBytes.data() + off + 3, 4);
+            if (disp >= 0x1000 && disp < 0x3000) {
+                report.table.weaponSettingsBase = disp;
+                report.entries.push_back({"WEAPON_SETTINGS_BASE", disp, true, ".text WeaponSettings 拷贝指令"});
+                ++okCount;
+                foundWsBase = true;
+                break;
+            }
+        }
+        if (!foundWsBase) {
+            report.entries.push_back({"WEAPON_SETTINGS_BASE", report.table.weaponSettingsBase, false, "沿用默认值"});
+        }
+    }
+
+    if (!rdataBytes.empty()) {
+        uint64_t wsAnchorRva = 0;
+        uint64_t probeStrRva = PatternScanner::findCStringRva(rdataBytes, rdataVa, "projectile_launch_speed");
+        if (probeStrRva != 0) {
+            for (size_t k = 0; k + 14 <= textBytes.size(); ++k) {
+                if (textBytes[k] == 0x48 && textBytes[k + 1] == 0x8d && textBytes[k + 2] == 0x05) {
+                    int32_t disp = 0;
+                    std::memcpy(&disp, textBytes.data() + k + 3, 4);
+                    if (static_cast<uint64_t>(textVa) + k + 7 + disp != probeStrRva) continue;
+                    if (textBytes[k + 7] == 0x48 && textBytes[k + 8] == 0x89 && textBytes[k + 9] == 0x05) {
+                        int32_t disp2 = 0;
+                        std::memcpy(&disp2, textBytes.data() + k + 10, 4);
+                        wsAnchorRva = static_cast<uint64_t>(textVa) + k + 14 + disp2;
+                        break;
+                    }
+                }
+            }
+        }
+
+        std::vector<uint8_t> wsTableBuf;
+        uint64_t wsTableStartRva = 0;
+        if (wsAnchorRva > 0x18000u) {
+            wsTableStartRva = (wsAnchorRva - 0x18000u) & ~7ull;
+            const size_t readLen = 0x30000u; // 192 KiB 覆盖全部 WeaponSettings 描述符
+            wsTableBuf.assign(readLen, 0);
+            star_touch_writable(wsTableBuf.data(), wsTableBuf.size());
+            if (mem.readExact(pe.baseAddress + wsTableStartRva, wsTableBuf.data(), wsTableBuf.size()) != readLen) {
+                wsTableBuf.clear();
+            }
+        }
+
+        struct WsTask {
+            const char* label;
+            const char* name;
+            uint64_t*   dst;
+        };
+        WsTask wsTasks[] = {
+            {"WS_MENU_ICON",     "menu_icon",                               &report.table.weaponSettingMenuIcon},
+            {"WS_INHERIT_OWNER", "projectile_inherit_owner_velocity_scale", &report.table.weaponSettingInheritOwner},
+            {"WS_INHERIT_BASE",  "projectile_inherit_base_velocity_scale",  &report.table.weaponSettingInheritBase},
+            {"WS_LAUNCH_SPEED",  "projectile_launch_speed",                 &report.table.weaponSettingLaunchSpeed},
+            {"WS_PITCH_OFFSET",  "projectile_launch_pitch_offset",          &report.table.weaponSettingPitchOffset},
+            {"WS_GRAVITY_SCALE", "projectile_gravity_scale",                &report.table.weaponSettingGravityScale},
+            {"WS_IS_MELEE",      "is_melee_weapon",                         &report.table.weaponSettingIsMelee},
+            {"WS_GRENADE_OFF",   "grenade_view_launch_offset",              &report.table.weaponSettingGrenadeOff},
+            {"WS_FUSE_TIME",     "grenade_fuse_time",                       &report.table.weaponSettingFuseTime}
+        };
+
+        for (const auto& wt : wsTasks) {
+            bool found = false;
+            if (!wsTableBuf.empty()) {
+                uint64_t sRva = PatternScanner::findCStringRva(rdataBytes, rdataVa, wt.name);
+                if (sRva != 0) {
+                    uint64_t sVa = pe.baseAddress + sRva;
+                    for (size_t k = 0; k + 0x24 <= wsTableBuf.size(); k += 8) {
+                        uint64_t ptr = 0;
+                        std::memcpy(&ptr, wsTableBuf.data() + k, 8);
+                        if (ptr != sVa) continue;
+                        uint32_t fieldOff = 0;
+                        std::memcpy(&fieldOff, wsTableBuf.data() + k + 0x1C, 4);
+                        if (fieldOff > 0 && fieldOff < 0x3000u) {
+                            *wt.dst = fieldOff;
+                            report.entries.push_back({wt.label, fieldOff, true, ".data WeaponSettings 表"});
+                            ++okCount;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!found) {
+                report.entries.push_back({wt.label, *wt.dst, false, "沿用当前值"});
+            }
+        }
+    }
+
+    // 校验 sv_gravity ConVar 实时值
+    {
+        uint64_t gravCvar = 0;
+        float gravVal = 0.0f;
+        bool ok = mem.read(pe.baseAddress + report.table.svGravityPtr, gravCvar) &&
+                  core::isValidUserPtr(gravCvar, 0x80) &&
+                  mem.read(gravCvar + 0x58, gravVal) &&
+                  gravVal > 100.0f && gravVal < 3000.0f;
+        report.entries.push_back({"SV_GRAVITY_PTR", report.table.svGravityPtr, ok,
+                                  ok ? ("实时读取 ConVar (" + std::to_string(static_cast<int>(gravVal)) + ")")
+                                     : "沿用默认值"});
+        if (ok) ++okCount;
     }
 
     // ---- 3. 实时模型 studiohdr_t 骨骼字典采集 ----
@@ -318,10 +448,12 @@ bool OffsetDumper::exportCppHeader(const OffsetDumpReport& report, const std::st
             << " = 0x" << std::hex << e.value << std::dec << "; // "
             << (e.verified ? "[VERIFIED] " : "[FALLBACK] ") << e.source << "\n";
     }
-    ofs << "    constexpr uint64_t ENT_ORIGIN_PTR         = 0x" << std::hex << report.table.entOriginPtr << ";\n"
-        << "    constexpr uint64_t ENT_BONE_OBJ           = 0x" << report.table.entBoneObj << ";\n"
-        << "    constexpr uint64_t ENT_CSTUDIOHDR         = 0x" << report.table.entCStudioHdr << ";\n"
-        << "    constexpr uint64_t CSTUDIO_SHDR_OFF       = 0x" << report.table.cstudioShdrOff << ";\n"
+    ofs << "    constexpr uint64_t ENT_ORIGIN_PTR            = 0x" << std::hex << report.table.entOriginPtr << ";\n"
+        << "    constexpr uint64_t ENT_BONE_OBJ              = 0x" << report.table.entBoneObj << ";\n"
+        << "    constexpr uint64_t ENT_CSTUDIOHDR            = 0x" << report.table.entCStudioHdr << ";\n"
+        << "    constexpr uint64_t CSTUDIO_SHDR_OFF          = 0x" << report.table.cstudioShdrOff << ";\n"
+        << "    constexpr uint64_t PLAYER_CAMERA_ORIGIN      = 0x" << report.table.playerCameraOrigin << ";\n"
+        << "    constexpr uint64_t PLAYER_VIEW_ANGLES        = 0x" << report.table.playerViewAngles << ";\n"
         << std::dec << "} // namespace dumped_offsets\n";
     return true;
 }
